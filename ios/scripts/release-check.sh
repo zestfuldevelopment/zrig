@@ -15,10 +15,10 @@ release=$build/release/Build/Products/Release-iphonesimulator/ZrigApp.app
 test -d "$debug"
 test -d "$release"
 # The count of Send taps, the planted fault, the sample's withdrawal and stream,
-# the sample's history, the record of what the keyboard asked of a field, and the
-# watch on the main thread.
+# the sample's history, the record of what the keyboard asked of a field, who took
+# a field's focus, and the watch on the main thread.
 for hook in sendTaps sample-dead-send sample-vanishing sample-streaming sampleHistory recordTyping \
-  MainThreadWatch; do
+  whyFocusWasLost MainThreadWatch; do
   if ! grep -rqa -e "$hook" "$debug"; then
     echo "$hook is not found in the debug build, so its absence would show nothing" >&2
     exit 1

@@ -3,6 +3,8 @@
 
 #[path = "support/plain.rs"]
 mod plain;
+#[path = "support/programs.rs"]
+mod programs;
 mod support;
 
 use std::io::{BufRead, Write};
@@ -10,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use plain::{HELD as KEPT, Holding, OPEN, Silent, TURN, Words};
+#[cfg(unix)]
+use plain::COMMAND;
+use plain::{BUG, HELD as KEPT, Holding, OPEN, Silent, TURN, Words};
 
 use support::running::{Remote, random_ids};
 use support::within;
@@ -23,8 +27,8 @@ use zrig_host::process::{Hosted, Setup};
 use zrig_host::run;
 use zrig_proto::*;
 use zrig_provider::{
-    ApprovalPosture, Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider,
-    RunId,
+    ApprovalPosture, Approver, Body, Callback, CapabilityRecord, Connection, LaunchSpec,
+    OpenSession, Provider, ProviderSessionId, RunId,
 };
 use zrig_store::FsDisk;
 
@@ -47,7 +51,7 @@ fn a_provider() {
     };
     // Before anything else, so that the host has no time to get ready for it.
     if does == "hasty quitter" {
-        start_beating(false);
+        start_beating(false, "beat");
     }
     std::thread::sleep(LATE);
     note("start");
@@ -135,12 +139,147 @@ fn a_provider() {
         // the output pipe or not.
         "quitter" | "quiet quitter" | "hasty quitter" => {
             if does != "hasty quitter" {
-                start_beating(does == "quiet quitter");
+                start_beating(does == "quiet quitter", "beat");
             }
             while !std::fs::read_to_string(&heard).unwrap().contains("beat") {
                 std::thread::sleep(Duration::from_millis(5));
             }
             std::process::exit(0);
+        }
+        // What it starts is in a session of its own, so no group ties it to the provider. In
+        // the last case nobody is left either who has started it.
+        #[cfg(unix)]
+        "distant quitter"
+        | "distant parent"
+        | "distant grandparent"
+        | "unmarked quitter"
+        | "unseen quitter"
+        | "server's quitter"
+        | "server's parent" => {
+            start_beating(
+                true,
+                match does.as_str() {
+                    "distant grandparent" => "go between",
+                    "unmarked quitter" => "forget",
+                    "server's quitter" | "server's parent" => "serve",
+                    _ => "beat far away",
+                },
+            );
+            while !std::fs::read_to_string(&heard).unwrap().contains("beat") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // zrig looks when a command starts. Once this provider is gone, what it has
+            // started has other parents.
+            if !matches!(does.as_str(), "unmarked quitter" | "unseen quitter") {
+                println!("{COMMAND}");
+                while !std::fs::read_to_string(&heard).unwrap().contains("looked") {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            if does.ends_with("quitter") {
+                println!("over");
+                std::process::exit(0);
+            }
+            note(&format!("pid {}", std::process::id()));
+            endless();
+        }
+        #[cfg(unix)]
+        // A command starts a server, and somebody opens a terminal in it and works there.
+        #[cfg(target_os = "linux")]
+        "terminal server" => {
+            start_beating(true, "serve a terminal");
+            while !std::fs::read_to_string(&heard).unwrap().contains("beat") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!("{COMMAND}");
+            while !std::fs::read_to_string(&heard).unwrap().contains("looked") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            note(&format!("pid {}", std::process::id()));
+            endless();
+        }
+        // The command, with a session of its own. `script` gives out the terminal.
+        #[cfg(target_os = "linux")]
+        "serve a terminal" => {
+            rustix::process::setsid().unwrap();
+            note(&format!("command {}", std::process::id()));
+            let pane = "echo pane $$ >> \"$ZRIG_TEST_HEARD\"; \
+                        while :; do echo beat >> \"$ZRIG_TEST_HEARD\"; sleep 0.02; done";
+            let mut server = std::process::Command::new("script");
+            server
+                .args(["-qfc", pane, "/dev/null"])
+                .stdin(Stdio::null());
+            server.status().unwrap();
+        }
+        "go between" => {
+            start_beating(true, "beat far away");
+            std::process::exit(0);
+        }
+        // It starts a command and says nothing of it, so nothing makes the host look. Then
+        // it ends when its input closes, or ignores that.
+        #[cfg(unix)]
+        "unreported parent" | "unreported deaf parent" => {
+            start_beating(true, "beat far away");
+            while !std::fs::read_to_string(&heard).unwrap().contains("beat") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if does.contains("deaf") {
+                endless();
+            }
+        }
+        // What it starts closes down with it, and needs a moment for that.
+        "slow quitter" => {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(HELPER).env("ZRIG_TEST_DOES", "close slowly");
+            drop(child.stdout(Stdio::null()).spawn().unwrap());
+            while !std::fs::read_to_string(&heard).unwrap().contains("ready") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            note("gone");
+            std::process::exit(0);
+        }
+        "close slowly" => {
+            note("ready");
+            while !std::fs::read_to_string(&heard).unwrap().contains("gone") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            note("closed down");
+            std::process::exit(0);
+        }
+        // As Codex starts an MCP server: in a group of its own, and with a fixed list of
+        // variables. This one ignores that its input closes.
+        #[cfg(unix)]
+        "serve" => {
+            use std::os::unix::process::CommandExt;
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(HELPER).env("ZRIG_TEST_DOES", "beat");
+            drop(
+                child
+                    .env_remove("ZRIG_RUN")
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+            );
+            std::process::exit(0);
+        }
+        // It has no sign of the run any more, only the provider's own.
+        #[cfg(unix)]
+        "forget" => {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(HELPER).env("ZRIG_TEST_DOES", "beat far away");
+            child.env_remove("ZRIG_RUN").env("ZRIG_TEST_SIGN", &heard);
+            drop(child.spawn().unwrap());
+            std::process::exit(0);
+        }
+        #[cfg(unix)]
+        "beat far away" => {
+            rustix::process::setsid().unwrap();
+            note(&format!("far {}", std::process::id()));
+            loop {
+                note("beat");
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         "beat" => loop {
             note("beat");
@@ -163,9 +302,9 @@ fn a_provider() {
 
 /// Starts a child that never ends by itself, with this process's output pipe or without
 /// it. Nobody waits for it.
-fn start_beating(quiet: bool) {
+fn start_beating(quiet: bool, how: &str) {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-    child.args(HELPER).env("ZRIG_TEST_DOES", "beat");
+    child.args(HELPER).env("ZRIG_TEST_DOES", how);
     if quiet {
         child.stdin(Stdio::null()).stdout(Stdio::null());
     }
@@ -225,6 +364,10 @@ impl Provider for Plain {
             ],
         })
     }
+    fn sign(&self, session: &ProviderSessionId) -> Option<(String, String)> {
+        assert_eq!(session.to_string(), "its own name");
+        Some(("ZRIG_TEST_SIGN".into(), self.heard.to_str().unwrap().into()))
+    }
     fn connect(&self, _: RunId, _: &OpenSession) -> Box<dyn Connection> {
         if self.does == "opens late" {
             return Holding::new(Silent {
@@ -271,8 +414,25 @@ impl Provider for Plain {
             silent.next.borrow_mut().extend(says.map(plain::event));
             return Box::new(silent);
         }
+        if self.does == "unmarked quitter" {
+            let named = Silent::default();
+            named
+                .next
+                .borrow_mut()
+                .push(plain::event(Body::SessionReady {
+                    session: Some("its own name".into()),
+                    resumed: false,
+                    provider_version: None,
+                    sandbox: zrig_provider::Sandbox::Active,
+                    approver: Approver::User,
+                }));
+            return Box::new(named);
+        }
         Box::new(Silent {
             loud: true,
+            tells: self.does.starts_with("distant")
+                || self.does.starts_with("server's")
+                || self.does == "terminal server",
             waits: self.does == "never opens",
             sticks: self.does == "stuck",
             ..Silent::default()
@@ -365,6 +525,23 @@ impl Test {
         Remote::attach(target, self.session.clone())
     }
 
+    /// Lets the provider go on once zrig has heard of its command, and with that had a
+    /// look at what hangs on it.
+    #[cfg(unix)]
+    async fn looked(&self) {
+        let mut view = self.view();
+        view.until("the command", |replica, _| {
+            let items = &replica.state().items;
+            items.iter().any(|item| item.text == COMMAND)
+        })
+        .await;
+        sleep(Duration::from_millis(200)).await;
+        let heard = self.root.path().join("heard");
+        let mut file = std::fs::OpenOptions::new();
+        let mut file = file.append(true).open(heard).unwrap();
+        file.write_all(b"looked\n").unwrap();
+    }
+
     fn heard(&self) -> Vec<String> {
         let heard = std::fs::read_to_string(self.root.path().join("heard"));
         heard
@@ -372,6 +549,20 @@ impl Test {
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+
+    /// What the host says of the end to whoever asks for the next run.
+    async fn leaves_something(&self) -> bool {
+        let runs = self.hosted.runs();
+        let over = async {
+            loop {
+                if let Some(over) = runs.over() {
+                    return over.left;
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(SOON, over).await.expect("the run ends")
     }
 
     /// Stops it, and returns what is on record.
@@ -530,7 +721,7 @@ async fn a_program_that_is_replaced_before_the_session_opens_is_known_before_a_m
         let program = root.path().join("provider.exe");
         let this = std::env::current_exe().unwrap();
         if std::fs::hard_link(&this, &program).is_err() {
-            std::fs::copy(&this, &program).unwrap();
+            programs::copy(&this, &program);
         }
         let test = Test::start_in(root, "opens late", program.clone(), Bridge::new).await;
         let mut view = test.view();
@@ -878,6 +1069,10 @@ enum Killed {
     AfterABug,
 }
 
+/// What zrig says if it has ended something outside the provider's session.
+const ENDED_APART: &str =
+    "zrig has ended programs that were still running apart from the provider.";
+
 /// A killed provider takes its children with it.
 #[tokio::test]
 async fn nothing_of_a_killed_provider_goes_on() {
@@ -895,7 +1090,7 @@ async fn nothing_of_a_killed_provider_goes_on() {
             let mut view = test.view();
             view.until("a run", |replica, _| is_ready(replica.state(), 1))
                 .await;
-            view.submit("c1", plain::BUG);
+            view.submit("c1", BUG);
             view.until("the end", |replica, _| has_ended(replica.state(), 1))
                 .await;
             let state = view.replica.as_ref().unwrap().state();
@@ -921,6 +1116,49 @@ async fn nothing_of_a_killed_provider_goes_on() {
     assert_eq!(goes_on, []);
 }
 
+/// RIG-LIFE-001: a command that has only just started, and that no look has seen, ends too
+/// if it is zrig that ends the provider: the host looks once more before it does.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_has_only_just_started_ends_if_zrig_ends_the_provider() {
+    let mut goes_on = Vec::new();
+    for does in ["unreported parent", "unreported deaf parent"] {
+        for how in [Killed::Stopped, Killed::Dropped, Killed::AfterABug] {
+            let test = Test::start(does).await;
+            let started = timeout(SOON, async {
+                while !test.heard().iter().any(|line| line == "beat") {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            });
+            started.await.expect("the child has started");
+            if how == Killed::AfterABug {
+                let mut view = test.view();
+                view.until("a run", |replica, _| is_ready(replica.state(), 1))
+                    .await;
+                view.submit("c1", BUG);
+                view.until("the end", |replica, _| has_ended(replica.state(), 1))
+                    .await;
+            }
+            let Test { root, hosted, .. } = test;
+            let _running = match how {
+                Killed::Stopped => {
+                    timeout(SOON, hosted.stop()).await.unwrap().unwrap();
+                    None
+                }
+                Killed::Dropped => {
+                    drop(hosted);
+                    None
+                }
+                Killed::AfterABug => Some(hosted),
+            };
+            if !falls_silent(root.path()).await {
+                goes_on.push((does, how));
+            }
+        }
+    }
+    assert_eq!(goes_on, []);
+}
+
 /// What a provider leaves behind when it exits by itself is stopped too.
 #[tokio::test]
 async fn nothing_of_a_provider_that_has_exited_goes_on() {
@@ -936,6 +1174,11 @@ async fn nothing_of_a_provider_that_has_exited_goes_on() {
             (ended.reason.clone(), ended.exit_code),
             (Some(RunEnd::Exited), Some(0))
         );
+        // All that it leaves is in its session, and zrig says nothing of that.
+        assert!(
+            !format!("{state:?}").contains(ENDED_APART),
+            "{does}: {state:?}"
+        );
         // The host itself goes on.
         if !falls_silent(test.root.path()).await {
             goes_on.push(does);
@@ -943,6 +1186,231 @@ async fn nothing_of_a_provider_that_has_exited_goes_on() {
         test.stop().await;
     }
     assert_eq!(goes_on, [""; 0]);
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: also what is in a session of its own ends with the provider,
+/// whether that has left, was killed from outside, or is stopped by the host. A command that
+/// prints nothing has no other way to notice.
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_that_a_provider_has_started_goes_on_far_away_from_it() {
+    let mut goes_on = Vec::new();
+    for (does, killed) in [
+        ("distant quitter", false),
+        ("distant parent", true),
+        ("distant parent", false),
+        ("server's quitter", false),
+        ("server's parent", true),
+        ("server's parent", false),
+    ] {
+        let test = Test::start(does).await;
+        let mut view = test.view();
+        test.looked().await;
+        if killed {
+            let provider = timeout(SOON, async {
+                loop {
+                    let heard = test.heard();
+                    let pid = heard.iter().find_map(|line| line.strip_prefix("pid "));
+                    if let Some(pid) = pid.and_then(|pid| pid.parse().ok()) {
+                        break rustix::process::Pid::from_raw(pid).unwrap();
+                    }
+                    sleep(Duration::from_millis(5)).await;
+                }
+            });
+            let provider = provider.await.expect("its child has started");
+            rustix::process::kill_process(provider, rustix::process::Signal::KILL).unwrap();
+        }
+        let is_over = killed || does.ends_with("quitter");
+        if is_over {
+            view.until("the end", |replica, _| has_ended(replica.state(), 1))
+                .await;
+            // It says nothing of something that may go on.
+            let state = view.replica.as_ref().unwrap().state();
+            assert!(
+                !format!("{state:?}").contains("may still be running"),
+                "{does} {killed}: {state:?}"
+            );
+            // It says what it has ended outside the provider's session, by name. A server
+            // has only a group of its own, in that session.
+            let said = format!("{ENDED_APART} By name: ");
+            assert!(
+                format!("{state:?}").contains(&said) == does.starts_with("distant"),
+                "{does} {killed}: {state:?}"
+            );
+            if !falls_silent(test.root.path()).await {
+                goes_on.push((does, killed));
+            }
+            test.stop().await;
+        } else {
+            let root = test.root.path().to_owned();
+            timeout(SOON, async {
+                while !test.heard().iter().any(|line| line.starts_with("pid ")) {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("its child has started");
+            let Test {
+                hosted, root: kept, ..
+            } = test;
+            hosted.stop().await.unwrap();
+            if !falls_silent(&root).await {
+                goes_on.push((does, killed));
+            }
+            drop(kept);
+        }
+    }
+    assert_eq!(goes_on, []);
+}
+
+/// The same if the adapter has a bug, and nobody drives the provider any more.
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_goes_on_far_away_after_a_bug_in_the_adapter() {
+    let test = Test::start("distant parent").await;
+    let mut view = test.view();
+    test.looked().await;
+    let started = async {
+        while !test.heard().iter().any(|line| line.starts_with("pid ")) {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(SOON, started).await.expect("its child has started");
+    view.until("the run", |replica, _| replica.state().run.is_some())
+        .await;
+    view.submit("bug", BUG);
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
+        .await;
+    let run = view.replica.as_ref().unwrap().state().run.as_ref();
+    assert_eq!(run.unwrap().reason, Some(RunEnd::Lost));
+    assert!(falls_silent(test.root.path()).await);
+    test.stop().await;
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: the name of the run ends nothing. What has left the
+/// provider while it ran, and what zrig never saw hanging on it, goes on, and the session
+/// says so, with the program's name.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_has_left_the_provider_goes_on_and_is_named() {
+    for does in ["distant grandparent", "unseen quitter"] {
+        let test = Test::start(does).await;
+        let mut view = test.view();
+        let number = |word: &str| {
+            let heard = test.heard();
+            let number = heard.iter().find_map(|line| line.strip_prefix(word));
+            number.and_then(|number| rustix::process::Pid::from_raw(number.parse().ok()?))
+        };
+        if does != "unseen quitter" {
+            test.looked().await;
+            let provider = timeout(SOON, async {
+                loop {
+                    if let Some(provider) = number("pid ") {
+                        break provider;
+                    }
+                    sleep(Duration::from_millis(5)).await;
+                }
+            });
+            let provider = provider.await.expect("it says its number");
+            rustix::process::kill_process(provider, rustix::process::Signal::KILL).unwrap();
+        }
+        view.until("the end", |replica, _| has_ended(replica.state(), 1))
+            .await;
+        let state = format!("{:?}", view.replica.as_ref().unwrap().state());
+        let far = number("far ").unwrap();
+        let goes_on = rustix::process::test_kill_process(far).is_ok();
+        rustix::process::kill_process(far, rustix::process::Signal::KILL).unwrap();
+        assert!(goes_on, "{does}");
+        let said = "may still be running. zrig did not end it. By name: ";
+        assert!(state.contains(said), "{does}: {state}");
+        // The same words are there for whoever asks for a stop.
+        let over = test.hosted.runs().over().expect("the run is over");
+        assert!(over.left_words.is_some_and(|words| words.contains(said)));
+        test.stop().await;
+    }
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: somebody works in a terminal of a server that a command
+/// still runs. The command ends with the provider, and the server with its terminal stays.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_terminal_that_a_command_has_given_somebody_stays() {
+    let test = Test::start("terminal server").await;
+    let mut view = test.view();
+    test.looked().await;
+    let number = |word: &str| {
+        let heard = test.heard();
+        let number = heard.iter().find_map(|line| line.strip_prefix(word));
+        number.and_then(|number| rustix::process::Pid::from_raw(number.parse().ok()?))
+    };
+    let numbers = timeout(SOON, async {
+        loop {
+            let all = ["pid ", "command ", "pane "].map(number);
+            if let [Some(provider), Some(command), Some(pane)] = all {
+                break (provider, command, pane);
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    });
+    let (provider, command, pane) = numbers.await.expect("all have started");
+    rustix::process::kill_process(provider, rustix::process::Signal::KILL).unwrap();
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
+        .await;
+    let state = format!("{:?}", view.replica.as_ref().unwrap().state());
+    let beats = || test.heard().iter().filter(|line| *line == "beat").count();
+    let before = beats();
+    sleep(Duration::from_millis(500)).await;
+    let goes_on = beats() > before;
+    // One that has ended is still listed until somebody collects it.
+    let command_ran_on = std::fs::read_to_string(format!(
+        "/proc/{command}/cmdline",
+        command = command.as_raw_nonzero()
+    ))
+    .is_ok_and(|command| !command.is_empty());
+    // The terminal's processes end with the shell in it.
+    let _ = rustix::process::kill_process_group(pane, rustix::process::Signal::KILL);
+    assert!(goes_on, "{state}");
+    assert!(!command_ran_on, "{state}");
+    assert!(state.contains(ENDED_APART), "{state}");
+    let said = "may still be running. zrig did not end it. By name: ";
+    assert!(state.contains(said), "{state}");
+    test.stop().await;
+}
+
+/// What is closing down after its provider has ended by itself gets a moment for that.
+#[tokio::test]
+async fn what_closes_down_with_its_provider_is_not_cut_off() {
+    let test = Test::start("slow quitter").await;
+    let mut view = test.view();
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
+        .await;
+    assert!(test.heard().iter().any(|line| line == "closed down"));
+    assert!(!test.leaves_something().await);
+    test.stop().await;
+}
+
+/// RIG-LIFE-001: what has lost the name of the run is not ended, but the session says that
+/// something may go on, if the provider's own sign is there.
+#[cfg(unix)]
+#[tokio::test]
+async fn it_says_so_if_something_without_the_name_of_the_run_goes_on() {
+    let test = Test::start("unmarked quitter").await;
+    let mut view = test.view();
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
+        .await;
+    let state = format!("{:?}", view.replica.as_ref().unwrap().state());
+    let heard = test.heard();
+    let far = heard.iter().find_map(|line| line.strip_prefix("far "));
+    let far = rustix::process::Pid::from_raw(far.unwrap().parse().unwrap()).unwrap();
+    let goes_on = rustix::process::test_kill_process(far).is_ok();
+    rustix::process::kill_process(far, rustix::process::Signal::KILL).unwrap();
+    assert!(goes_on);
+    assert!(
+        state.contains("may still be running. zrig did not end it."),
+        "{state}"
+    );
+    assert!(test.leaves_something().await);
+    test.stop().await;
 }
 
 /// Not a test of its own. The one below starts it and kills it.

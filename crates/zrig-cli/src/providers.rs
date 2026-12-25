@@ -16,7 +16,7 @@ use zrig_provider::{
     ApprovalPosture, Callback, CapabilityRecord, Connection, Exit, LaunchSpec, OpenSession,
     Provider, RunId, SignIn, current_host,
 };
-use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION};
+use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION, shows_other_programs};
 
 use crate::background;
 use crate::sessions::{Mode, Session, shown};
@@ -91,21 +91,27 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
         "  Your own {provider} rules and hooks can let edits and commands through unasked."
     );
     match mode {
-        // Offered only where all of this was checked, see `new_mode`.
-        Mode::ReadsAndEdits => vec![
-            "  Reading, pictures too: unasked, also outside the project. All goes to OpenAI."
-                .into(),
-            "  Not zrig's own files or common places for keys. MCP servers: off, on in edits."
-                .into(),
-            format!(
-                "  Edits: {provider} asks you before each. If it isn't {TESTED_VERSION}, the \
+        // Offered only where all of this was checked, see `can_read`.
+        Mode::ReadsAndEdits => {
+            let mut rows = vec![
+                "  Reading: unasked, also outside the project. Pictures and .env files too.".into(),
+                "  All goes to OpenAI. Kept out: zrig's own files, common places for keys.".into(),
+                "  MCP servers: off, on in edits.".into(),
+                format!(
+                    "  Edits: {provider} asks you before each. If it isn't {TESTED_VERSION}, the \
                  session ends."
-            ),
-            format!(
-                "  Commands: no writing, no network. Project's AGENTS.md: only if {provider} opens it."
-            ),
-            own,
-        ],
+                ),
+                format!(
+                    "  Commands: no writing, no network. Project's AGENTS.md: only if {provider} opens it."
+                ),
+                own,
+            ];
+            if shows_other_programs(&here) {
+                // After what is kept out.
+                rows.splice(2..2, OTHER_PROGRAMS.map(str::to_owned));
+            }
+            rows
+        }
         Mode::Edits => {
             let mut rows = vec![
                 format!("  Edits: {edits}"),
@@ -128,11 +134,24 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
     }
 }
 
-/// The mode of a new session: that in which the provider reads by itself, if its adapter
-/// can keep what this promises on this system, and in `folder`.
-pub fn new_mode(provider: &str, folder: &Path) -> Mode {
+/// Said where a command that the provider runs by itself can see more than files.
+const OTHER_PROGRAMS: [&str; 2] = [
+    "  A command can read other programs' command lines and variables, where keys",
+    "  can be. That goes to OpenAI too.",
+];
+
+/// Whether the provider can read by itself in `folder`: its adapter can keep what this
+/// promises on this system, and there.
+pub fn can_read(provider: &str, folder: &Path) -> bool {
     let can = provider == CODEX && Codex::default().can_run(ApprovalPosture::AskToEdit);
-    if can && !holds_keys(folder) {
+    can && !holds_keys(folder)
+}
+
+/// The mode of a new session: that in which the provider reads by itself, where it can.
+/// Where a command then also sees what other programs were started with, only somebody who
+/// names that mode gets it.
+pub fn new_mode(provider: &str, folder: &Path) -> Mode {
+    if can_read(provider, folder) && !shows_other_programs(&current_host()) {
         Mode::ReadsAndEdits
     } else {
         Mode::Edits
@@ -151,7 +170,7 @@ pub fn holds_keys(folder: &Path) -> bool {
 struct Keys(Vec<PathBuf>);
 
 impl Keys {
-    const IN_HOME: [&str; 21] = [
+    const IN_HOME: [&str; 22] = [
         ".ssh",
         ".gnupg",
         ".aws",
@@ -174,10 +193,12 @@ impl Keys {
         ".codex/config.toml",
         ".claude.json",
         ".claude/.credentials.json",
+        // Its `env` block can hold API keys.
+        ".claude/settings.json",
     ];
 
     /// Variables that name a folder in the place of one of those, and what is in it.
-    const MOVED: [(&str, &str); 9] = [
+    const MOVED: [(&str, &str); 10] = [
         ("XDG_CONFIG_HOME", "gh"),
         ("XDG_CONFIG_HOME", "git/credentials"),
         ("CARGO_HOME", "credentials"),
@@ -187,6 +208,7 @@ impl Keys {
         ("CODEX_HOME", "config.toml"),
         ("CLAUDE_CONFIG_DIR", ".claude.json"),
         ("CLAUDE_CONFIG_DIR", ".credentials.json"),
+        ("CLAUDE_CONFIG_DIR", "settings.json"),
     ];
 
     /// Variables that name the place itself. npm reads both of its own.
@@ -226,6 +248,9 @@ impl Keys {
     /// Those that there are now, by their real paths, and each of them once.
     fn places(&self) -> Vec<PathBuf> {
         let real = self.0.iter().filter_map(|place| place.canonicalize().ok());
+        // A variable can name `/dev/null` to switch a file off. Closed to Codex, that would
+        // break its commands.
+        let real = real.filter(|place| place.is_file() || place.is_dir());
         let mut real: Vec<PathBuf> = real.collect();
         real.sort();
         real.dedup();
@@ -289,13 +314,21 @@ impl Provider for KeptOut {
 /// which it could not until now.
 pub fn what_changes(provider: &str) -> Vec<String> {
     let provider = name(provider);
-    vec![
+    let mut rows = vec![
         format!("zrig: {provider} can't read text files in this session. A newer way lets it."),
-        format!("  New: {provider} reads without asking, also outside the project."),
+        format!(
+            "  New: {provider} reads without asking, also outside the project, .env files too."
+        ),
         "  What it reads goes to OpenAI. Your MCP servers are off then, and it can't".into(),
         "  open zrig's own files or common places for keys.".into(),
-        format!("  As before: {provider} asks you before each edit."),
-    ]
+    ];
+    if shows_other_programs(&current_host()) {
+        rows.extend(OTHER_PROGRAMS.map(str::to_owned));
+    }
+    rows.push(format!(
+        "  As before: {provider} asks you before each edit."
+    ));
+    rows
 }
 
 /// Runs the host of `session` in this process. Its first run starts only with the program
@@ -398,6 +431,15 @@ mod tests {
         assert_eq!(nothing.places(), [""; 0].map(PathBuf::from));
     }
 
+    /// RIG-AUTH-003: a key is in a file or a folder.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_no_file_and_no_folder_is_not_kept_out() {
+        let null = |name: &str| (name == "KUBECONFIG").then(|| "/dev/null".into());
+        let places = Keys::of(Path::new("/"), None, null).places();
+        assert!(places.is_empty(), "{places:?}");
+    }
+
     /// RIG-AUTH-003: also where a variable has moved it.
     #[test]
     fn every_place_for_keys_is_looked_for() {
@@ -426,6 +468,7 @@ mod tests {
             "home/.codex/config.toml",
             "home/.claude.json",
             "home/.claude/.credentials.json",
+            "home/.claude/settings.json",
             "XDG_CONFIG_HOME/gh",
             "XDG_CONFIG_HOME/git/credentials",
             "GH_CONFIG_DIR",
@@ -439,6 +482,7 @@ mod tests {
             "CODEX_HOME/config.toml",
             "CLAUDE_CONFIG_DIR/.claude.json",
             "CLAUDE_CONFIG_DIR/.credentials.json",
+            "CLAUDE_CONFIG_DIR/settings.json",
             "PGPASSFILE",
             "one",
             "two",

@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use zrig_core::Session;
 use zrig_core::proto::{RunEnd, State};
+#[cfg(unix)]
+use zrig_host::left::{Guard, stand_guard};
 use zrig_host::process::{Over, Runs};
 use zrig_host::program::Exactly;
 use zrig_host::service::{self, Error};
@@ -22,7 +24,7 @@ use zrig_store::FsDisk;
 
 use crate::hold::{self, Again, Hold, Taken};
 use crate::providers;
-use crate::sessions::{About, Place, Sessions, has_changed, private_directory};
+use crate::sessions::{About, Place, Sessions, has_changed, has_room, private_directory};
 
 /// The arguments that make `zrig` the host itself.
 pub const SERVE_DEMO: &str = "--serve-scripted";
@@ -33,8 +35,13 @@ const WITH_PHONE: &str = "--phone";
 /// How long the scripted provider waits before each step: long enough for a
 /// person to put a phone away in the middle of a turn.
 const PACE: Duration = Duration::from_millis(3000);
-/// How long a host may take to appear or to go.
+/// How long a host may take to appear.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// How long it may take to go. Its provider gets time to end, and so does what that has
+/// started.
+const GOING: Duration = Duration::from_secs(20);
+/// From then on, whoever waits for it to go is told so.
+const SLOW: Duration = Duration::from_secs(3);
 const LOOK: Duration = Duration::from_millis(50);
 /// How long a running host may take to see that it is asked for another run.
 const NOTICE: Duration = Duration::from_secs(2);
@@ -90,6 +97,39 @@ pub fn sessions() -> io::Result<Sessions> {
     Ok(Sessions::new(state()?.join("sessions")))
 }
 
+/// It is there from before a provider starts until somebody can tell that nothing of it
+/// is left. So it stays behind however the host and its guard end. On Windows, the job of
+/// a host that ends takes everything along (RIG-LIFE-001).
+fn unconfirmed(directory: &Path) -> PathBuf {
+    directory.with_added_extension("unconfirmed")
+}
+
+/// Call this before a provider starts.
+fn may_leave_something(directory: &Path) {
+    let note = unconfirmed(directory);
+    // One that is there is about an earlier run. No later run can tell about that one, so
+    // from then on the note stays.
+    let words = if note.exists() { "earlier\n" } else { "" };
+    if cfg!(unix)
+        && let Err(error) = fs::write(note, words)
+    {
+        eprintln!("zrig could forget that something may still be running: {error}");
+    }
+}
+
+/// Call this once nothing of a run is left. On macOS, nobody can tell that.
+fn nothing_is_left(directory: &Path) {
+    let is_of_that_run = fs::read(unconfirmed(directory)).is_ok_and(|note| note.is_empty());
+    if is_of_that_run && !cfg!(target_os = "macos") {
+        let _ = fs::remove_file(unconfirmed(directory));
+    }
+}
+
+/// Whether something that an earlier host's provider had started may still be running.
+pub fn may_be_left(directory: &Path) -> bool {
+    unconfirmed(directory).exists()
+}
+
 fn log_file(directory: &Path) -> PathBuf {
     directory.with_added_extension("log")
 }
@@ -134,11 +174,22 @@ impl Ended {
         self.over.said.as_deref()
     }
 
+    /// Something that the provider had started may still be running.
+    pub fn left(&self) -> bool {
+        self.over.left
+    }
+
     /// What the host has found as the provider's program. It may look in other folders
     /// than this process.
     pub fn program(&self) -> Option<&Path> {
         self.over.program.as_deref().map(Path::new)
     }
+}
+
+/// What the host that was stopped last has said that it left.
+pub fn left_behind(directory: &Path) -> io::Result<Option<String>> {
+    let over = hold::last(directory)?.and_then(|(host, _)| host.over);
+    Ok(over.and_then(|over| over.left_words))
 }
 
 /// `None` also if no host goes on in `directory`.
@@ -272,6 +323,8 @@ pub fn start_session(directory: &Path, Yes(offer): &Yes) -> io::Result<Started> 
         hold::this_zrig().as_str().into(),
     ];
     arguments.extend(wanted.phone.then(|| WITH_PHONE.into()));
+    // The host would only say that it can't listen there.
+    has_room(directory)?;
     let started = start(directory, &wanted, Some(&arguments))?;
     if started == Started::Ready
         && let Some(ended) = &offer.after
@@ -341,6 +394,7 @@ fn start_with(
 ) -> io::Result<Started> {
     let mut until = Instant::now() + patience;
     let mut is_ending = false;
+    let mut waiting = Waiting(None);
     let mut was_slower = false;
     let mut child: Option<(Child, File)> = None;
     loop {
@@ -355,6 +409,14 @@ fn start_with(
         // A view of one that is asked to stop would only show how it ends.
         let was_ending = is_ending;
         is_ending = host.as_ref().is_some_and(|host| host.stop);
+        if is_ending && !was_ending {
+            // Going takes longer than appearing, see [`GOING`].
+            until = Instant::now() + patience * 2;
+            waiting = Waiting::new(Instant::now());
+        }
+        if is_ending {
+            waiting.say_if_slow(Instant::now());
+        }
         if let Some(host) = host.as_ref().filter(|host| host.ready && !host.stop) {
             if host.serves != wanted.serves {
                 return Ok(Started::Another);
@@ -490,10 +552,37 @@ fn pace() -> Duration {
     PACE
 }
 
+/// The process beside a host that ends what the provider has started if the host is killed.
+/// Windows does that by itself.
+#[cfg(unix)]
+const GUARD: &str = "--guard";
+
+#[cfg(unix)]
+fn guard(directory: &Path) -> io::Result<Guard> {
+    let directory = std::path::absolute(directory)?;
+    let mut command = Command::new(env::current_exe()?);
+    let command_line = command.arg(GUARD).arg(directory);
+    command_line.current_dir("/").stdout(Stdio::null());
+    Guard::start(command)
+}
+
 /// The host itself, in the process that [`start`] made. `None` if the arguments are not
 /// for that.
 pub fn serve(arguments: &[OsString]) -> Option<ExitCode> {
     let (word, rest) = arguments.split_first()?;
+    #[cfg(unix)]
+    if word == GUARD
+        && let [directory] = rest
+    {
+        return Some(match stand_guard() {
+            None => ExitCode::SUCCESS,
+            Some(true) => {
+                nothing_is_left(Path::new(directory));
+                ExitCode::SUCCESS
+            }
+            Some(false) => ExitCode::FAILURE,
+        });
+    }
     let number = |since: &OsString| since.to_str()?.parse::<u64>().ok();
     if let [directory, since] = rest
         && word == SERVE_DEMO
@@ -548,6 +637,15 @@ fn until_stopped(
     };
     // Where an earlier build put the key, with less to protect it.
     let _ = fs::remove_file(directory.with_added_extension("phone.json"));
+    // Before anything of a provider runs.
+    #[cfg(unix)]
+    let mut its_guard = match guard(directory) {
+        Ok(guard) => guard,
+        Err(error) => {
+            eprintln!("nothing was started, because nobody would end it: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let (ask, asked) = oneshot::channel::<()>();
     let asking = Arc::clone(&hold);
     let runs = Arc::new(OnceLock::new());
@@ -555,17 +653,30 @@ fn until_stopped(
     let (place, agreed) = (directory.to_owned(), serves.to_owned());
     // Another folder can have the path by now. The scripted provider works in none.
     let is_the_same = move || agreed.is_empty() || Sessions::to_serve(&place, &agreed).is_ok();
+    let its_directory = directory.to_owned();
+    let all_runs = Arc::clone(&runs);
+    may_leave_something(directory);
     // From now on, so that a stop during the start is not lost.
     std::thread::spawn(move || {
         let mut said = None;
         while !asking.is_asked_to_stop().unwrap_or(false) {
             if let Some(runs) = its_runs.get() {
                 // What fails is tried again with the next look.
-                let _ = one_run_after_another(&asking, runs, &is_the_same, &mut said);
+                let at = &its_directory;
+                let _ = one_run_after_another(at, &asking, runs, &is_the_same, &mut said);
+            }
+            #[cfg(unix)]
+            if !its_guard.stands()
+                && let Ok(guard) = guard(&its_directory)
+            {
+                its_guard = guard;
             }
             sleep(LOOK);
         }
         let _ = ask.send(());
+        // Until the process ends, which can still take a while.
+        #[cfg(unix)]
+        std::mem::forget(its_guard);
     });
     let served = host(asked, &mut |started| {
         let _ = runs.set(started.runs.clone());
@@ -586,6 +697,13 @@ fn until_stopped(
     if !matches!(served, Err(Error::InUse)) {
         let _ = fs::remove_file(phone_file(directory));
     }
+    // The stop has ended the run, and may have found that nothing of it is left.
+    let last = all_runs.get().and_then(Runs::over);
+    // For whoever has asked for the stop.
+    let _ = hold.has_run(last.as_ref().map(in_words));
+    if last.is_some_and(|over| !over.left) {
+        nothing_is_left(directory);
+    }
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -603,20 +721,26 @@ fn until_stopped(
 /// Asks for the run that somebody has agreed to, and says whether the last one has ended.
 /// `may` tells whether the yes still counts, and `said` is what was said before.
 fn one_run_after_another(
+    directory: &Path,
     hold: &Hold,
     runs: &Runs,
     may: &impl Fn() -> bool,
     said: &mut Option<Over>,
 ) -> io::Result<()> {
+    // First what is over, so that its note has gone before the next run writes one.
+    let over = runs.over();
+    if over != *said {
+        if over.as_ref().is_some_and(|over| !over.left) {
+            nothing_is_left(directory);
+        }
+        hold.has_run(over.as_ref().map(in_words))?;
+        *said = over;
+    }
     if let Some(again) = hold.is_asked_for_a_run()?
         && may()
     {
+        may_leave_something(directory);
         runs.start_after(again.run, again.program);
-    }
-    let over = runs.over();
-    if over != *said {
-        hold.has_run(over.as_ref().map(in_words))?;
-        *said = over;
     }
     Ok(())
 }
@@ -634,6 +758,8 @@ fn in_words(over: &Over) -> hold::Over {
         run: over.run,
         how,
         said: over.said.as_deref().and_then(one_line),
+        left: over.left,
+        left_words: over.left_words.as_deref().and_then(one_line),
         program: program.map(Into::into),
     }
 }
@@ -658,7 +784,7 @@ pub fn stops(directory: &Path) -> io::Result<u64> {
 /// Asks the host of `directory` to stop, and waits until it has. False if none runs. Also
 /// ends every start that has begun before.
 pub fn stop(directory: &Path) -> io::Result<bool> {
-    stop_within(directory, PATIENCE)
+    stop_within(directory, GOING)
 }
 
 fn stop_within(directory: &Path, patience: Duration) -> io::Result<bool> {
@@ -685,21 +811,43 @@ pub fn make_way(
     if !hold::make_way(directory, &host.id, since)? {
         return Err(io::Error::other(STOPPED_SINCE));
     }
-    until_ended(directory, &host.id, PATIENCE)
+    until_ended(directory, &host.id, GOING)
 }
 
 /// If the host of `directory` has been asked to stop, waits until it has ended.
 pub fn let_it_end(directory: &Path) -> io::Result<()> {
     match hold::current(directory)? {
-        Some(host) if host.stop => until_ended(directory, &host.id, PATIENCE),
+        Some(host) if host.stop => until_ended(directory, &host.id, GOING),
         _ => Ok(()),
+    }
+}
+
+/// Says once that a host is slow to go, so that nobody takes zrig for stuck.
+struct Waiting(Option<Instant>);
+
+impl Waiting {
+    fn new(now: Instant) -> Self {
+        Self(Some(now + SLOW))
+    }
+
+    fn say_if_slow(&mut self, now: Instant) -> bool {
+        let is_slow = self.0.take_if(|at| now >= *at).is_some();
+        if is_slow {
+            eprintln!(
+                "zrig: still waiting for the host to end. Its provider, and what that has \
+                 started, get time to close."
+            );
+        }
+        is_slow
     }
 }
 
 /// Only this one. Whoever starts another one after it wants that one to run.
 fn until_ended(directory: &Path, id: &str, patience: Duration) -> io::Result<()> {
     let until = Instant::now() + patience;
+    let mut waiting = Waiting::new(Instant::now());
     while hold::current(directory)?.is_some_and(|host| host.id == id) {
+        waiting.say_if_slow(Instant::now());
         if Instant::now() > until {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -716,6 +864,32 @@ fn until_ended(directory: &Path, id: &str, patience: Duration) -> io::Result<()>
 mod tests {
     use super::*;
     use crate::hold::tests::{directory, take};
+
+    #[test]
+    fn a_host_that_is_slow_to_go_is_said_once() {
+        let now = Instant::now();
+        let mut waiting = Waiting::new(now);
+        assert!(!waiting.say_if_slow(now + SLOW - LOOK));
+        assert!(waiting.say_if_slow(now + SLOW));
+        assert!(!waiting.say_if_slow(now + SLOW * 2));
+    }
+
+    /// RIG-LIFE-001: a later run can't tell what is left of an earlier one.
+    #[cfg(unix)]
+    #[test]
+    fn a_note_about_an_earlier_run_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path().join("session");
+        may_leave_something(&session);
+        nothing_is_left(&session);
+        // On macOS, nobody can tell.
+        assert_eq!(may_be_left(&session), cfg!(target_os = "macos"));
+        // This run is not seen to leave nothing, and the next one is.
+        may_leave_something(&session);
+        may_leave_something(&session);
+        nothing_is_left(&session);
+        assert!(may_be_left(&session));
+    }
 
     #[test]
     fn a_note_is_one_line_of_limited_length() {
@@ -1116,6 +1290,8 @@ mod tests {
             run: 7,
             how: "exited".into(),
             said: None,
+            left: false,
+            left_words: None,
             program: None,
         };
         host.has_run(Some(over)).unwrap();

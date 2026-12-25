@@ -213,10 +213,36 @@ fn rig_auth_003_no_turn_starts_unless_every_mcp_server_is_off() {
             assert!(written.is_empty(), "{answer}: {written:?}");
             let says = |body: &Body| {
                 matches!(body, Body::Notice { level: Level::Warning, message }
-                    if message.contains("could not make sure that your MCP servers are off"))
+                    if message.contains("could not make sure that your MCP servers are off")
+                        && message.contains("`zrig --mode edits`"))
             };
             assert!(events.iter().any(says), "{answer}: {events:?}");
         }
+    }
+}
+
+/// On a Mac a command sees more than files, and the session has to say that too.
+#[test]
+fn rig_auth_003_a_session_says_where_commands_see_other_programs() {
+    for (host, sees) in [("linux-aarch64", false), ("macos-aarch64", true)] {
+        let codex = Codex {
+            host: host.into(),
+            ..codex()
+        };
+        let reply = opened("on-request", "readOnly");
+        let (mut events, _) = opens(&codex, TESTED_VERSION, &reply, 0);
+        events.retain(|body| {
+            matches!(body, Body::Notice { message, .. }
+                if message.starts_with("Codex reads files and pictures by itself"))
+        });
+        let [Body::Notice { message, .. }] = &events[..] else {
+            panic!("{host}: {events:?}");
+        };
+        assert_eq!(
+            message.contains("command lines and variables"),
+            sees,
+            "{message}"
+        );
     }
 }
 
@@ -344,7 +370,7 @@ fn rig_auth_003_no_turn_starts_unless_the_sandbox_is_known_to_hold() {
             TESTED_VERSION,
             reply(json!(false)),
             1,
-            "could not see its sandbox start",
+            "`zrig --mode edits`",
         ),
     ] {
         let (events, written) = opens(&codex, version, &reply, check);
@@ -352,7 +378,8 @@ fn rig_auth_003_no_turn_starts_unless_the_sandbox_is_known_to_hold() {
         assert_eq!(events.iter().find_map(ready), None, "{why}: {events:?}");
         let said = |body: &Body| {
             matches!(body, Body::Notice { level: Level::Warning, message }
-                if message.contains(why) && message.contains("before the first turn"))
+                if message.contains(why) && closes(message)
+                    && message.contains("`zrig --mode edits`"))
         };
         assert!(events.iter().any(said), "{why}: {events:?}");
         let unsent = |body: &Body| matches!(body, Body::OpRejected { op, .. } if op.0 == "early");
@@ -602,7 +629,7 @@ fn rig_auth_003_a_missing_answer_does_not_mean_closed() {
         let (events, written) = feed_exactly(&mut *connection, &answer);
         assert!(!asks_for_a_turn(&written), "{result}: {written:?}");
         assert!(
-            warns(&events, "could not see its sandbox start"),
+            warns(&events, "`zrig --mode edits`"),
             "{result}: {events:?}"
         );
     }
@@ -647,10 +674,15 @@ fn rig_auth_003_the_check_finds_each_place_that_opens() {
     assert_eq!(runs(&gone("project"), closed()), Some(1));
 }
 
+/// Whether a warning says that no turn will start in this session.
+fn closes(message: &str) -> bool {
+    message.contains("before the first turn") || message.contains("didn't start it in this mode")
+}
+
 fn warns(events: &[Body], part: &str) -> bool {
     let warning = |body: &Body| {
         matches!(body, Body::Notice { level: Level::Warning, message }
-            if message.contains(part) && message.contains("before the first turn"))
+            if message.contains(part) && closes(message))
     };
     events.iter().any(warning)
 }

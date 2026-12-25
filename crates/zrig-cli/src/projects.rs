@@ -205,16 +205,17 @@ pub fn new(go: Go, plain: bool) -> io::Result<()> {
 /// What a person may still expect of a session that is about to become an older one.
 fn left_behind(session: &Session) -> Vec<String> {
     let number = session.about.number;
+    let mut words: Vec<String> = still_running(session).into_iter().collect();
     let state = match background::look(&session.directory) {
         Ok(state) => state.unwrap_or_default(),
         Err(why) => {
-            return vec![format!(
+            words.push(format!(
                 "it is not known whether a request in session {number} was left without an \
                  answer, because the session cannot be read: {why}"
-            )];
+            ));
+            return words;
         }
     };
-    let mut words = Vec::new();
     match unanswered(&state) {
         0 => {}
         1 => words.push(format!(
@@ -231,6 +232,24 @@ fn left_behind(session: &Session) -> Vec<String> {
         ));
     }
     words
+}
+
+/// Whether something that the provider of this session had started may still be running. A
+/// new session would never say it (RIG-LIFE-001, RIG-AUTH-003).
+fn still_running(session: &Session) -> Option<String> {
+    let number = session.about.number;
+    match background::left_behind(&session.directory) {
+        Ok(Some(said)) => Some(format!(
+            "in session {number}: {}",
+            harmless(&said).trim_end_matches('.')
+        )),
+        Ok(None) => background::may_be_left(&session.directory)
+            .then(|| format!("something that session {number} had started may still be running")),
+        Err(why) => Some(format!(
+            "it is not known whether something that session {number} had started is still \
+             running: {why}"
+        )),
+    }
 }
 
 /// How many requests the last run left open. A host that stopped has withdrawn them, and
@@ -299,9 +318,16 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         _ => None,
     };
     if let Some(ended) = ended.as_ref().filter(|_| !only_read) {
+        // On macOS with System Integrity Protection on, the host can't see all that a
+        // provider starts, so it can't say that nothing is left (RIG-LIFE-001, RIG-AUTH-003).
+        let left = if cfg!(target_os = "macos") || ended.left() {
+            " Something that it had started may still be running."
+        } else {
+            ""
+        };
         tell(&format!(
-            "zrig: {} {}. The host goes on without it. A command that it had started may \
-             still be running. A new start doesn't know this conversation.",
+            "zrig: {} {}. The host goes on without it.{left} A new start doesn't know this \
+             conversation.",
             providers::name(&about.provider),
             ended.how()
         ));
@@ -311,6 +337,14 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
                 harmless(said)
             ));
         }
+    }
+    // No host goes on that could tell about the run before this one.
+    if let Next::Open(session) | Next::Take(session) = &next
+        && !runs
+        && !only_read
+        && background::may_be_left(&session.directory)
+    {
+        tell("zrig: Something that an earlier run had started may still be running.");
     }
     let is_anothers = match (&next, &ended) {
         (_, Some(ended)) => ended.is_of_another_zrig,
@@ -842,7 +876,7 @@ fn reads_unsaid(go: &Go, provider: &str, folder: &Path) -> bool {
 /// Fails for a mode whose promises can't be kept with this provider on this system, or in
 /// this folder.
 fn can_be_kept(mode: Mode, provider: &str, folder: &Path) -> io::Result<()> {
-    if mode == Mode::Edits || mode == providers::new_mode(provider, folder) {
+    if mode == Mode::Edits || providers::can_read(provider, folder) {
         return Ok(());
     }
     let provider = providers::name(provider);
@@ -988,7 +1022,7 @@ pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
     let mut failed = None;
     for (directory, is_anothers) in &hosts {
         let (said, what) = if yes || !is_anothers {
-            (background::stop(directory), &mut has_run)
+            (stop_host(directory), &mut has_run)
         } else {
             (background::running(directory), &mut another_runs)
         };
@@ -1034,6 +1068,16 @@ pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Stops the host of `directory`, and says at once what it has left. Most people who stop a
+/// session look here, and not in the session.
+fn stop_host(directory: &Path) -> io::Result<bool> {
+    let stopped = background::stop(directory)?;
+    if stopped && let Some(words) = background::left_behind(directory)? {
+        writeln!(io::stdout(), "zrig: {}", harmless(&words))?;
+    }
+    Ok(stopped)
+}
+
 /// For the directory of a session that can't be read and names no folder: ends its host and
 /// no other one.
 fn stop_one(directory: &Path, sessions: &Sessions) -> io::Result<()> {
@@ -1052,7 +1096,7 @@ fn stop_one(directory: &Path, sessions: &Sessions) -> io::Result<()> {
          End its host?",
         it.why
     ))?;
-    background::stop(&it.directory)?;
+    stop_host(&it.directory)?;
     writeln!(io::stdout(), "zrig: stopped")
 }
 
@@ -1081,7 +1125,7 @@ fn stop_unclear(sessions: &Sessions, has_run: &mut bool) -> io::Result<bool> {
             }
             one_is_left = true;
         } else {
-            *has_run |= background::stop(&it.directory)?;
+            *has_run |= stop_host(&it.directory)?;
         }
     }
     Ok(one_is_left)

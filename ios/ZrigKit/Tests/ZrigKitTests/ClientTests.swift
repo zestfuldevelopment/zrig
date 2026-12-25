@@ -256,6 +256,8 @@ func divergedIsUnknown() async throws {
     // Said once the client is live again, and not before.
     let catchingUp = try await harness.until { $0.attaches == 2 }
     #expect(catchingUp.notices.isEmpty)
+    // The view is told, so that no card keeps what was typed for the old history.
+    #expect(catchingUp.history == live.history + 1)
     // The old request is still shown while the state loads. A tap counts for nothing.
     #expect(await harness.client.send(allow, on: live.view) == false)
     try second.write(
@@ -806,6 +808,22 @@ func secondTapSendsOnce() async throws {
     peer.drop()
     #expect(try await peer.read() == nil)
 }
+
+#if DEBUG
+    @Test("RIG-REN-001: in a sample's record a run of updates is one entry and pushes nothing out")
+    @MainActor
+    func updatesInTheRecord() {
+        let model = SessionModel(source: nil, isSample: true)
+        model.record("first")
+        for _ in 1...300 { model.apply(SessionUpdate()) }
+        // Counted, and not yet written: an update changes nothing that is drawn.
+        #expect(model.sampleHistory.count == 1)
+        model.record("then")
+        model.record("last")
+        let entries = model.sampleHistory.map { $0.drop { $0 != " " }.dropFirst() }
+        #expect(entries == ["first", "update 300", "then", "last"])
+    }
+#endif
 
 @Test("RIG-CMD-001: notices show unknown outcomes first, and stay until dismissed")
 @MainActor

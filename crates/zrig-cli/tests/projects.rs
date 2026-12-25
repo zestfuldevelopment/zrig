@@ -2,6 +2,8 @@
 //! real provider takes part. The one that is named is this test program, which does not
 //! know the arguments and ends at once. That is enough for a host and its views.
 
+#[path = "../../zrig-host/tests/support/programs.rs"]
+mod programs;
 #[path = "../../zrig-terminal/tests/common/pty.rs"]
 mod pty;
 
@@ -143,8 +145,8 @@ impl Home {
         Said { good, out, err }
     }
 
-    /// In the mode that a new session gets at a terminal, unless `more` names one. Here
-    /// nobody is at one, so it has to be named.
+    /// In the mode in which the provider reads by itself, where that can be had, unless
+    /// `more` names one. A script has to name it.
     fn start(&self, folder: &Path, more: &[&str]) -> Said {
         let program = program();
         let mode = ["--mode", "reads_and_edits"];
@@ -294,7 +296,7 @@ fn rig_auth_003_a_missing_program_is_named_before_anything_is_made() {
 
     // Another one only while nothing runs.
     let other = home.0.join("another");
-    fs::copy(program(), &other).unwrap();
+    programs::copy(program(), &other);
     let other = other.to_str().unwrap();
     home.zrig(&folder, &["--program", other])
         .refused(&["zrig stop"]);
@@ -532,9 +534,11 @@ fn nobody_is_asked_again_while_the_provider_runs() {
     let folder = home.folder("app");
     let program = home.0.join("stays");
     // It says nothing, and ends with its input.
-    fs::write(&program, "#!/bin/sh\nwhile read -r line; do :; done\n").unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
-    fs::set_permissions(&program, mode).unwrap();
+    programs::script(
+        &program,
+        "#!/bin/sh\nwhile read -r line; do :; done\n",
+        0o700,
+    );
     let arguments = [
         "--provider",
         "codex",
@@ -634,16 +638,42 @@ fn a_no_changes_nothing() {
     assert_eq!(fs::read(&file).unwrap(), before);
 }
 
-/// Whether a new session with Codex gets the mode in which it reads by itself here. The
-/// tests of the adapter say where that is true.
+/// Whether the mode in which Codex reads by itself can be had here. The tests of the adapter
+/// say where that is true.
 fn reads_here() -> bool {
     use zrig_provider::Provider;
     zrig_provider_codex::Codex::default().can_run(zrig_provider::ApprovalPosture::AskToEdit)
 }
 
-const READS: [&str; 5] = [
-    "  Reading, pictures too: unasked, also outside the project. All goes to OpenAI.",
-    "  Not zrig's own files or common places for keys. MCP servers: off, on in edits.",
+/// Whether a command then sees what other programs were started with too, as on a Mac.
+fn shows_other_programs() -> bool {
+    zrig_provider_codex::shows_other_programs(&zrig_provider::current_host())
+}
+
+/// Whether a new session with Codex gets that mode without anybody naming it.
+fn reads_by_default() -> bool {
+    reads_here() && !shows_other_programs()
+}
+
+/// The rows that zrig says before a start in that mode.
+fn reads() -> Vec<&'static str> {
+    let mut rows = READS.to_vec();
+    if shows_other_programs() {
+        rows.splice(
+            2..2,
+            [
+                "  A command can read other programs' command lines and variables, where keys",
+                "  can be. That goes to OpenAI too.",
+            ],
+        );
+    }
+    rows
+}
+
+const READS: [&str; 6] = [
+    "  Reading: unasked, also outside the project. Pictures and .env files too.",
+    "  All goes to OpenAI. Kept out: zrig's own files, common places for keys.",
+    "  MCP servers: off, on in edits.",
     "  Edits: Codex asks you before each. If it isn't 0.179.0, the session ends.",
     "  Commands: no writing, no network. Project's AGENTS.md: only if Codex opens it.",
     "  Your own Codex rules and hooks can let edits and commands through unasked.",
@@ -664,7 +694,7 @@ fn asks_first() -> String {
         "  Pictures: opened unasked, also outside the project. They go to OpenAI.",
         "  Codex's web search, apps, plugins and image generation are off.",
         "  MCP servers you've set up in Codex can run without asking.",
-        READS[4],
+        READS[5],
     ]
     .join("\n")
 }
@@ -682,7 +712,7 @@ fn the_words_before_the_start_are_true_on_this_computer() {
     terminal.keys(CTRL_Q);
     terminal.until("the session goes on");
     terminal.wait();
-    let mode = if reads_here() {
+    let mode = if reads_by_default() {
         "reads_and_edits"
     } else {
         "edits"
@@ -702,7 +732,12 @@ fn yes_alone_does_not_let_a_provider_read_by_itself() {
     let said = home.zrig(&home.folder("app"), &start);
     assert!(said.good, "{}", said.err);
     assert!(said.err.contains(&asks_first()), "{}", said.err);
-    assert_eq!(said.err.contains(NOT_BY_YES), reads_here(), "{}", said.err);
+    assert_eq!(
+        said.err.contains(NOT_BY_YES),
+        reads_by_default(),
+        "{}",
+        said.err
+    );
     assert_eq!(home.mode(), "edits");
 
     let home = Home::new("named");
@@ -716,7 +751,7 @@ fn yes_alone_does_not_let_a_provider_read_by_itself() {
     let home = Home::new("both");
     let folder = home.folder("app");
     let said = home.start(&folder, &["--mode", "reads_and_edits"]);
-    assert!(said.err.contains(&READS.join("\n")), "{}", said.err);
+    assert!(said.err.contains(&reads().join("\n")), "{}", said.err);
     assert!(!said.err.contains(NOT_BY_YES), "{}", said.err);
     assert_eq!(home.mode(), "reads_and_edits");
     // It is said only where a session is made.
@@ -727,7 +762,7 @@ fn yes_alone_does_not_let_a_provider_read_by_itself() {
 
 /// RIG-AUTH-003, RIG-REN-001: more than this nobody reads before every start.
 #[test]
-fn what_is_read_before_a_start_has_five_rows_and_a_question() {
+fn what_is_read_before_a_start_is_a_few_rows_and_a_question() {
     if !reads_here() {
         return;
     }
@@ -735,12 +770,14 @@ fn what_is_read_before_a_start_has_five_rows_and_a_question() {
     let folder = home.folder("app");
     let program = program();
     let arguments = ["--provider", "codex", "--program", &program];
-    let terminal = home.terminal_of(80, &folder, &arguments);
+    let named = ["--mode", "reads_and_edits"];
+    let terminal = home.terminal_of(80, &folder, &[&arguments[..], &named].concat());
     let shown = terminal.until("Press Enter to go on");
     let rows: Vec<&str> = shown.lines().map(str::trim_end).collect();
     assert!(rows[0].starts_with("zrig: start Codex in ~"), "{shown}");
-    assert_eq!(rows[1..6], READS, "{shown}");
-    assert!(rows[6].starts_with("  Program:"), "{shown}");
+    let end = 1 + reads().len();
+    assert_eq!(rows[1..end], reads(), "{shown}");
+    assert!(rows[end].starts_with("  Program:"), "{shown}");
     terminal.keys("\u{3}");
 }
 
@@ -760,10 +797,29 @@ fn an_older_session(name: &str) -> (Home, PathBuf) {
     (home, folder)
 }
 
+/// RIG-AUTH-003: where a command would see more of other programs, nobody is asked to
+/// change over. Whoever names the mode still gets the question.
+#[test]
+fn an_older_session_is_asked_nothing_where_commands_see_more() {
+    if !reads_here() || !shows_other_programs() {
+        return;
+    }
+    let (home, folder) = an_older_session("unasked");
+    let terminal = home.terminal(&folder, &[]);
+    let shown = terminal.until("Press Enter to go on");
+    assert!(!shown.contains(OTHER_WAY), "{shown}");
+    terminal.keys("\u{3}");
+    drop(terminal);
+    let terminal = home.terminal(&folder, &["--mode", "reads_and_edits"]);
+    let shown = terminal.until(OTHER_WAY);
+    assert!(shown.contains("command lines and variables"), "{shown}");
+    terminal.keys("\u{3}");
+}
+
 /// RIG-AUTH-003: what a session may do changes only after a yes, and only when it starts.
 #[test]
 fn an_older_session_reads_by_itself_only_after_a_yes() {
-    if !reads_here() {
+    if !reads_by_default() {
         return;
     }
     let (home, folder) = an_older_session("reads");
@@ -820,7 +876,7 @@ fn an_older_session_reads_by_itself_only_after_a_yes() {
 /// RIG-AUTH-003: any word but yes leaves the session as it is, and zrig asks this once.
 #[test]
 fn an_older_session_goes_on_as_it_was_after_a_no() {
-    if !reads_here() {
+    if !reads_by_default() {
         return;
     }
     let (home, folder) = an_older_session("keeps");
@@ -887,14 +943,16 @@ fn only_a_person_changes_the_mode_of_an_older_session() {
     home.zrig(&folder, &["stop"]).says("stopped");
     assert_eq!(fs::read(&file).unwrap(), before);
     // None of this was an answer.
-    home.terminal(&folder, &[]).until(OTHER_WAY);
+    if reads_by_default() {
+        home.terminal(&folder, &[]).until(OTHER_WAY);
+    }
 }
 
 /// RIG-AUTH-003, RIG-SES-003: two windows, and one changes the mode while the other waits.
 /// What the other one has agreed to is not what would start then.
 #[test]
 fn a_yes_to_the_old_mode_does_not_start_the_new_one() {
-    if !reads_here() {
+    if !reads_by_default() {
         return;
     }
     for (first, second) in [("yes\r", "no\r"), ("no\r", "yes\r")] {
@@ -1092,15 +1150,13 @@ fn nobody_reads_by_itself_in_a_place_for_keys() {
 #[cfg(unix)]
 #[test]
 fn each_run_is_kept_out_of_the_places_for_keys_that_there_are() {
-    use std::os::unix::fs::PermissionsExt;
     if !reads_here() {
         return;
     }
     let home = Home::new("places");
     let (me, folder) = (home.folder("me"), home.folder("app"));
     let program = home.0.join("says");
-    fs::write(&program, "#!/bin/sh\necho \"$@\" > \"$0.said\"\n").unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    programs::script(&program, "#!/bin/sh\necho \"$@\" > \"$0.said\"\n", 0o700);
     let closed = || {
         let said = fs::read_to_string(home.0.join("says.said")).unwrap();
         [".ssh", ".aws"].map(|name| {
@@ -1250,8 +1306,12 @@ fn a_replaced_folder_reaches_the_session_only_after_a_yes() {
 fn a_host_that_nobody_can_tell_about_hides_no_other() {
     let home = Home::new("unclear");
     home.start(&home.folder("a"), &[]);
-    let said = home.kept()[0].with_added_extension("host");
+    let first = home.kept()[0].clone();
+    let said = first.with_added_extension("host");
     home.start(&home.folder("b"), &[]);
+    // Its host writes this file once more when its provider has ended, over what the test
+    // has damaged.
+    home.until_ended(&first, 1);
     let before = fs::read(&said).unwrap();
     fs::write(&said, "{").unwrap();
     let list = home.zrig(&home.0, &["list"]);
@@ -3056,6 +3116,40 @@ fn a_state_folder_with_a_long_path_is_refused_with_a_way_out() {
     let _ = fs::remove_dir_all(short);
 }
 
+/// RIG-SES-003: an earlier zrig could have a session there, because it used the path with its
+/// links. Moving the folder is enough to go on.
+#[cfg(unix)]
+#[test]
+fn a_session_with_a_long_path_behind_a_link_says_how_it_goes_on() {
+    let mut home = Home::new("behind");
+    let folder = home.folder("app");
+    let short = home.0.clone();
+    home.0 = short.join("a");
+    fs::create_dir_all(home.0.join("empty")).unwrap();
+    home.start(&folder, &[]);
+    let session = home.kept().remove(0);
+    home.until_ended(&session, 1);
+    home.zrig(&folder, &["stop"]).says("stopped");
+
+    let long = short.join("x".repeat(100));
+    fs::rename(&home.0, &long).unwrap();
+    std::os::unix::fs::symlink(&long, &home.0).unwrap();
+    home.zrig(&folder, &[]).refused(&[
+        "too long for a host",
+        "move the folder `zrig`",
+        "XDG_STATE_HOME",
+    ]);
+    assert_eq!(home.runs(&session, "run.starting"), 1);
+
+    fs::remove_file(&home.0).unwrap();
+    fs::rename(&long, &home.0).unwrap();
+    home.start(&folder, &[]);
+    home.until_ended(&session, 2);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    drop(home);
+    let _ = fs::remove_dir_all(short);
+}
+
 /// RIG-LIFE-001, RIG-AUTH-003: the view of a folder's session names that folder's command,
 /// and it starts the provider over in the same host, after a yes. Who started an attached
 /// host is not known, so no command is named there.
@@ -3113,7 +3207,7 @@ fn a_yes_counts_after_the_program_has_moved() {
     let folder = home.folder("app");
     let name = if cfg!(windows) { "codex.exe" } else { "codex" };
     let [first, second] = ["empty", "empty2"].map(|path| home.folder(path).join(name));
-    fs::copy(std::env::current_exe().unwrap(), &first).unwrap();
+    programs::copy(std::env::current_exe().unwrap(), &first);
     let started = home.zrig(&folder, &["--provider", "codex"]);
     assert!(started.good, "{}", started.err);
     let session = home.kept().remove(0);
@@ -3121,9 +3215,109 @@ fn a_yes_counts_after_the_program_has_moved() {
     fs::rename(first, second).unwrap();
     assert!(home.zrig(&folder, &[]).good);
     home.until_ended(&session, 2);
-    let terminal = home.terminal(&folder, &[]);
-    terminal.until("Codex exited with code 101. The host goes on without it.");
-    terminal.until("may still be running");
+    // RIG-LIFE-001, RIG-AUTH-003: on macOS the host can't see all that a provider starts,
+    // so there it never says that nothing is left.
+    const LEFT: &str = "Something that it had started may still be running.";
+    const NEXT: &str = "A new start doesn't know this conversation.";
+    let host = session.with_added_extension("host");
+    let known = fs::read_to_string(&host).unwrap();
+    let left = known.replace("\"left\":false", "\"left\":true");
+    // From a host that doesn't look, as an earlier zrig didn't.
+    let unknown = known.replace("\"left\":false,", "");
+    assert!(left != known && unknown != known, "{known}");
+    let mac = cfg!(target_os = "macos");
+    for (over, may) in [(known, mac), (left, true), (unknown, true)] {
+        fs::write(&host, over).unwrap();
+        let terminal = home.terminal(&folder, &[]);
+        let ended = "Codex exited with code 101. The host goes on without it.";
+        terminal.until(ended);
+        assert_eq!(terminal.until(NEXT).contains(LEFT), may);
+    }
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: the new session would never say what may still be running of
+/// the old one, so `zrig new` says it before it asks.
+#[test]
+fn zrig_new_says_what_may_still_be_running_of_the_old_session() {
+    const WORDS: &str = "Something that the provider has started may still be running.";
+    let home = Home::new("rest");
+    let folder = home.folder("app");
+    let program = program();
+    let new = ["new", "--provider", "codex", "--program", &program, "--yes"];
+    // What the last host of the session has said of its run.
+    let says = |session: &Path, words: serde_json::Value| {
+        let file = session.with_added_extension("host");
+        let mut host: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert!(host["over"].is_object(), "{host}");
+        host["over"]["left_words"] = words;
+        fs::write(file, host.to_string()).unwrap();
+    };
+    home.start(&folder, &[]);
+    let first = home.kept().remove(0);
+    home.until_ended(&first, 1);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    says(&first, WORDS.into());
+    let said = home.zrig(&folder, &new);
+    let of_first = format!("in session 1: {WORDS}");
+    assert!(said.good && said.err.contains(&of_first), "{}", said.err);
+
+    // Also where the host could not say it, the note beside the session does.
+    let second = home.kept().into_iter().find(|it| *it != first).unwrap();
+    home.until_ended(&second, 1);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    says(&second, serde_json::Value::Null);
+    fs::write(second.with_added_extension("unconfirmed"), "").unwrap();
+    let said = home.zrig(&folder, &new);
+    let of_second = "something that session 2 had started may still be running.";
+    assert!(said.good && said.err.contains(of_second), "{}", said.err);
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: however a host ends, the next `zrig` says so if nobody has
+/// seen that nothing is left of its provider.
+#[cfg(unix)]
+#[test]
+fn what_nobody_has_seen_to_end_is_said_before_the_next_start() {
+    const EARLIER: &str = "Something that an earlier run had started may still be running.";
+    let home = Home::new("note");
+    let folder = home.folder("app");
+    // A run that goes on until its input closes. One that has ended by itself would have
+    // been seen to leave nothing.
+    let program = home.0.join("provider");
+    programs::script(&program, "#!/bin/sh\nexec /bin/cat >/dev/null\n", 0o755);
+    let program = program.to_str().unwrap();
+    let first = home.zrig(&folder, &["--provider", "codex", "--program", program]);
+    assert!(first.good && !first.err.contains(EARLIER), "{}", first.err);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let said = home.zrig(&folder, &[]);
+    assert!(said.good, "{}", said.err);
+    // On macOS, nobody can tell.
+    let mac = cfg!(target_os = "macos");
+    assert_eq!(said.err.contains(EARLIER), mac, "{}", said.err);
+    // As if somebody had ended every zrig at once.
+    let place = home.0.to_str().unwrap();
+    // The host is held first, or it would start a new guard, which would end the run.
+    use rustix::process::Signal;
+    for (word, signal) in [
+        ("--serve", Signal::STOP),
+        ("--guard", Signal::KILL),
+        ("--serve", Signal::KILL),
+    ] {
+        for process in processes(&[word, place]) {
+            let _ = rustix::process::kill_process(process, signal);
+        }
+    }
+    let until = Instant::now() + Duration::from_secs(20);
+    while !processes(&["--serve", place]).is_empty() {
+        assert!(Instant::now() < until, "the host has not ended");
+        sleep(Duration::from_millis(20));
+    }
+    let said = home.zrig(&folder, &[]);
+    assert!(said.err.contains(EARLIER), "{}", said.err);
+    // A later run that ends cleanly can't tell about that one.
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let said = home.zrig(&folder, &[]);
+    assert!(said.err.contains(EARLIER), "{}", said.err);
 }
 
 /// RIG-AUTH-003: the yes is for the program that was there when somebody was asked.
@@ -3134,10 +3328,12 @@ fn a_program_that_is_updated_after_the_question_is_not_started() {
     let program = home.0.join(if cfg!(windows) { "p.exe" } else { "p" });
     let update = || {
         let new = home.0.join("new");
-        fs::copy(std::env::current_exe().unwrap(), &new).unwrap();
+        programs::copy(std::env::current_exe().unwrap(), &new);
         // As a real update does. A copy keeps the old time on Windows, and a file that gets
         // a name which was just in use even gets the time at which the old one was made.
-        let file = fs::File::options().write(true).open(&new).unwrap();
+        // Only Windows needs the file open for writing to set it.
+        let mut options = fs::File::options();
+        let file = options.read(true).write(cfg!(windows)).open(&new).unwrap();
         file.set_modified(std::time::SystemTime::now()).unwrap();
         drop(file);
         // Windows does not write over a program that runs, but it lets it be moved away.
@@ -3185,7 +3381,7 @@ fn another_zrig(home: &Home) -> PathBuf {
         .0
         .join(if cfg!(windows) { "zrig2.exe" } else { "zrig2" });
     let new = home.0.join("zrig2.new");
-    fs::copy(env!("CARGO_BIN_EXE_zrig"), &new).unwrap();
+    programs::copy(env!("CARGO_BIN_EXE_zrig"), &new);
     fs::rename(new, &another).unwrap();
     another
 }
@@ -3216,7 +3412,7 @@ fn a_host_of_another_zrig_is_not_asked_for_a_run() {
 
     const WORDS: &str = "is from another version of zrig";
     // Every computer's rules have this, in each mode.
-    const RULES: &str = READS[4];
+    const RULES: &str = READS[5];
     let shown = home.run(&folder, &[]);
     assert!(shown.good && shown.err.contains(WORDS), "{}", shown.err);
     assert!(!shown.err.contains(RULES), "{}", shown.err);
@@ -3257,7 +3453,7 @@ fn after_a_host_of_another_zrig_the_rules_are_said() {
     let has_rules = |said: &str| {
         let (before, after) = said.split_once(ENDED).unwrap();
         assert!(before.contains("is from another version of zrig"), "{said}");
-        assert!(!before.contains(READS[4]), "{said}");
+        assert!(!before.contains(READS[5]), "{said}");
         for row in asks_first().lines() {
             assert!(after.contains(row), "{said}");
         }
@@ -3412,4 +3608,148 @@ fn clients_show_themselves_in_the_runtime_folder_if_it_is_private() {
         .says("Nothing was started: zrig keeps files of its own");
     home.with(&with, &project, &["stop"]).says("stopped");
     fs::remove_dir_all(&project).unwrap();
+}
+
+/// Every process: its ID, its parent's, and its command, if asked for with its variables
+/// behind it. Linux is asked directly, so that no `ps` has to be installed there.
+#[cfg(target_os = "linux")]
+fn listed(with_variables: bool) -> Vec<(i32, i32, String)> {
+    let all = fs::read_dir("/proc").unwrap().flatten();
+    let all = all.filter_map(|entry| {
+        let id = entry.file_name().to_str()?.parse().ok()?;
+        // What has gone in the meantime, or is somebody else's, reads as empty.
+        let read = |name: &str| {
+            let all = fs::read(entry.path().join(name)).unwrap_or_default();
+            String::from_utf8_lossy(&all).replace('\0', " ")
+        };
+        // The name can have spaces and brackets. The state and the parent follow it.
+        let stat = read("stat");
+        let parent = stat.rsplit_once(')')?.1.split_ascii_whitespace().nth(1)?;
+        let mut command = read("cmdline");
+        if with_variables {
+            command += &read("environ");
+        }
+        Some((id, parent.parse().ok()?, command))
+    });
+    all.collect()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn listed(with_variables: bool) -> Vec<(i32, i32, String)> {
+    let how = if with_variables { "-AEww" } else { "-axww" };
+    let listed = Command::new("ps")
+        .args([how, "-o", "pid=,ppid=,command="])
+        .output();
+    let listed = String::from_utf8_lossy(&listed.unwrap().stdout).into_owned();
+    let lines = listed.lines().filter_map(|line| {
+        let mut words = line.split_ascii_whitespace();
+        let id = words.next()?.parse().ok()?;
+        let parent = words.next()?.parse().ok()?;
+        Some((id, parent, words.collect::<Vec<_>>().join(" ")))
+    });
+    lines.collect()
+}
+
+/// The processes whose command has all of these words.
+#[cfg(unix)]
+fn processes(words: &[&str]) -> Vec<rustix::process::Pid> {
+    let all = listed(false).into_iter();
+    let all = all.filter(|(_, _, command)| words.iter().all(|word| command.contains(word)));
+    all.map(|(id, _, _)| rustix::process::Pid::from_raw(id).unwrap())
+        .collect()
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: a command in a group of its own, which nothing tells that the
+/// provider has gone, ends with its host: if that is killed, if its guard was killed before,
+/// and after `zrig stop`.
+#[cfg(unix)]
+#[test]
+fn what_a_provider_has_started_ends_with_the_host() {
+    use rustix::process::{Signal, kill_process};
+    for how in [
+        "killed",
+        "guard killed first",
+        "stopped",
+        "ended by another",
+    ] {
+        let home = Home::new(&format!("end{}", how.len()));
+        let folder = home.folder("app");
+        let beats = home.0.join("beats");
+        let program = home.0.join("provider");
+        // `set -m` gives what runs in the background a group of its own. The second one has
+        // no sign of its run any more.
+        let script = format!(
+            "#!/bin/sh\nset -m\nbeat=\"while :; do echo beat >> '{0}'; /bin/sleep 0.05; done\"\n\
+             /bin/sh -c \"$beat\" </dev/null >/dev/null 2>&1 &\n\
+             /usr/bin/env -u ZRIG_RUN /bin/sh -c \"$beat\" </dev/null >/dev/null 2>&1 &\n\
+             exec /bin/cat >/dev/null\n",
+            beats.display()
+        );
+        programs::script(&program, &script, 0o755);
+        let count = || fs::read(&beats).map_or(0, |all| all.len());
+        let within = |what: &str, is_so: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !is_so() {
+                assert!(Instant::now() < until, "{how}: {what}");
+                sleep(Duration::from_millis(20));
+            }
+        };
+
+        let program = program.to_str().unwrap();
+        // As if a provider of another host had started all of this.
+        let outer = format!("outer-{}", std::process::id());
+        let arguments = ["--yes", "--provider", "codex", "--program", program];
+        let said = home.with(&[("ZRIG_RUN", Path::new(&outer))], &folder, &arguments);
+        assert!(said.good, "{}", said.err);
+        within("the command has started", &|| count() > 0);
+        let place = home.0.to_str().unwrap();
+        let hosts = processes(&["--serve", place]);
+        let &[host] = &hosts[..] else {
+            panic!("{hosts:?}");
+        };
+        let of_host = || {
+            let parent_of_it = host.as_raw_nonzero().get();
+            let guard = listed(false).into_iter().find(|(_, parent, command)| {
+                let mut words = command.split_ascii_whitespace();
+                *parent == parent_of_it && words.any(|word| word == "--guard")
+            });
+            guard.and_then(|(id, _, _)| rustix::process::Pid::from_raw(id))
+        };
+        let mut guard = of_host().expect("a guard stands beside the host");
+        within("the guard is in a session of its own", &|| {
+            rustix::process::getsid(Some(guard)) == Ok(guard)
+        });
+        match how {
+            "killed" => kill_process(host, Signal::KILL).unwrap(),
+            "ended by another" => {
+                let outer = format!("ZRIG_RUN={outer}");
+                let mut ended = 0;
+                for (id, _, command) in listed(true) {
+                    if command.split_ascii_whitespace().any(|word| word == outer) {
+                        let id = rustix::process::Pid::from_raw(id).unwrap();
+                        let _ = kill_process(id, Signal::KILL);
+                        ended += 1;
+                    }
+                }
+                assert_eq!(ended, 1, "only the host has that name");
+            }
+            "stopped" => home.zrig(&folder, &["stop"]).says("stopped"),
+            _ => {
+                kill_process(guard, Signal::KILL).unwrap();
+                within("another guard stands", &|| {
+                    of_host().is_some_and(|now| now != guard)
+                });
+                guard = of_host().unwrap();
+                kill_process(host, Signal::KILL).unwrap();
+            }
+        }
+        within("the command has ended", &|| {
+            let before = count();
+            sleep(Duration::from_millis(400));
+            count() == before
+        });
+        within("the guard has ended", &|| {
+            !processes(&["--guard"]).contains(&guard)
+        });
+    }
 }

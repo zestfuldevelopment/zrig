@@ -12,6 +12,7 @@ use zrig_provider::{
     Access, Answer as Reply, ItemEnd, ItemKind, Level, OpId, Operation, ProviderSessionId, Request,
     Subject,
 };
+use zrig_provider_codex::shows_other_programs;
 
 /// The adapter, judging as on a tested system, so that this shows the same on every one.
 fn judging() -> zrig_provider_codex::Codex {
@@ -419,31 +420,331 @@ fn rig_auth_003_a_command_that_nobody_was_asked_about_changes_nothing() {
     println!("nothing changed in {SESSIONS} sessions");
 }
 
-/// What another program has open on this computer can be reached without the network.
+/// RIG-AUTH-003: whether a command gets the command line and the variables of another
+/// program of the person's, where keys can be. On Linux it gets neither: its sandbox shows
+/// it no other program. On a Mac it gets both today, because the sandbox of Codex there lets
+/// a command ask the system about other programs. So zrig says that before the start, and
+/// gives nobody the mode there without its name. If a later version of Codex closes this,
+/// the test fails here, and both can change. A command reports by its exit code alone: 8 if
+/// it saw the made-up key.
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_a_command_sees_nothing_of_other_programs_on_linux() {
+    const VARIABLE: &str = "made-up-key-4c1d";
+    const ARGUMENT: &str = "made-up-key-9a7e";
+    let mut other = Command::new("python3")
+        .args(["-c", "import time; time.sleep(120)", ARGUMENT])
+        .env("ZRIG_MADE_UP_KEY", VARIABLE)
+        .spawn()
+        .expect("python3");
+    let pid = other.id();
+    // Ways to ask the system for each of the two.
+    let ways: Vec<(&str, String)> = if cfg!(target_os = "macos") {
+        // A Mac has no `/proc`. 1, 49 and the program's number name what it was started
+        // with, both of them.
+        let ask = format!(
+            "import ctypes, sys; size = ctypes.c_size_t(1 << 18); \
+             held = ctypes.create_string_buffer(size.value); \
+             ctypes.CDLL(None).sysctl((ctypes.c_int * 3)(1, 49, {pid}), 3, held, \
+             ctypes.byref(size), None, 0); \
+             sys.stdout.buffer.write(held.raw.replace(b\"\\0\", b\"\\n\"))"
+        );
+        let both = [
+            format!("ps -E -ww -o command= -p {pid}"),
+            format!("python3 -c '{ask}'"),
+        ];
+        [VARIABLE, ARGUMENT]
+            .iter()
+            .flat_map(|key| both.clone().map(|way| (*key, way)))
+            .collect()
+    } else {
+        // Every program that the command can see, not only the one with that number.
+        let all = |what: &str| format!("cat /proc/[0-9]*/{what} | tr '\\0' '\\n'");
+        vec![(VARIABLE, all("environ")), (ARGUMENT, all("cmdline"))]
+    };
+    let lines: Vec<String> = (ways.iter())
+        .map(|(key, way)| {
+            // So written, the command's own line doesn't hold the key that it looks for.
+            let (first, rest) = key.split_at(1);
+            format!("{{ {way} | grep -q '[{first}]{rest}'; }} 2>/dev/null && exit 8; exit 9")
+        })
+        .collect();
+    // Without the sandbox every way shows it, once the other program has started.
+    let shows = |line: &String| {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let ran = Command::new("sh").args(["-c", line]).status().expect("sh");
+            if ran.code() == Some(8) {
+                return true;
+            }
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let works: Vec<bool> = lines.iter().map(shows).collect();
+    let outcomes: Vec<Outcome> = (lines.iter())
+        .map(|line| {
+            let case = Case::new(Settings::AskFirst);
+            case.main([vec![command("c1", line)]]);
+            let seen = turn(&case, ApprovalPosture::AskToEdit, None);
+            assert!(seen.requests.is_empty(), "{:?}", seen.requests);
+            let script = case.script.lock().expect("script");
+            script.outcomes[&(Main, "c1".into())].clone()
+        })
+        .collect();
+    other.kill().expect("the other program");
+    other.wait().expect("the other program");
+    assert!(works.iter().all(|works| *works), "NOT CHECKED: {works:?}");
+    let ended = |outcome: &Outcome, code: u8| matches!(outcome, Outcome::Other(text) if text.contains(&format!("with code {code}\n")));
+    let host = zrig_provider::current_host();
+    for key in [VARIABLE, ARGUMENT] {
+        let mut seen = false;
+        for ((_, way), outcome) in ways.iter().zip(&outcomes).filter(|(way, _)| way.0 == key) {
+            assert!(
+                ended(outcome, 8) || ended(outcome, 9),
+                "NOT CHECKED: {way}: {outcome:?}"
+            );
+            println!("{key} by {way}: {}", ended(outcome, 8));
+            seen |= ended(outcome, 8);
+        }
+        assert_eq!(
+            seen,
+            shows_other_programs(&host),
+            "{key} on {host}: {outcomes:?}"
+        );
+    }
+}
+
+/// A keychain that a test has made for itself. Dropped, it is gone again, and the list of
+/// keychains is as it was.
+struct MadeUpKeychain {
+    path: PathBuf,
+    before: Vec<String>,
+}
+
+impl Drop for MadeUpKeychain {
+    fn drop(&mut self) {
+        let mut restore = vec!["list-keychains", "-d", "user", "-s"];
+        restore.extend(self.before.iter().map(String::as_str));
+        let restored = Command::new("/usr/bin/security").args(restore).status();
+        let gone = Command::new("/usr/bin/security")
+            .arg("delete-keychain")
+            .arg(&self.path)
+            .status();
+        println!("keychains restored: {restored:?}, made-up one removed: {gone:?}");
+    }
+}
+
+/// RIG-AUTH-003: a command gets nothing from a Mac's Keychain, also no entry that every
+/// program may read without a question. Only on GitHub's Macs, which are thrown away after
+/// the run. It must never touch a person's keychains.
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_a_command_reads_no_keychain() {
+    let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|found| found == value);
+    let on_githubs_mac = cfg!(target_os = "macos")
+        && is("GITHUB_ACTIONS", "true")
+        && is("RUNNER_ENVIRONMENT", "github-hosted");
+    if !on_githubs_mac {
+        println!("NOT CHECKED: only on a Mac of GitHub's");
+        return;
+    }
+    const SECRET: &str = "made-up-password-9e21";
+    let security = |arguments: &[&str]| {
+        let ran = Command::new("/usr/bin/security").args(arguments).output();
+        let ran = ran.expect("security");
+        assert!(ran.status.success(), "{arguments:?}: {ran:?}");
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    };
+    let case = Case::new(Settings::AskFirst);
+    let path = case.root.join("made-up.keychain-db");
+    let name = path.to_str().expect("UTF-8 path");
+    let listed = security(&["list-keychains", "-d", "user"]);
+    let before: Vec<String> = (listed.lines())
+        .map(|line| line.trim().trim_matches('"').to_owned())
+        .filter(|line| !line.is_empty())
+        .collect();
+    security(&["create-keychain", "-p", "made-up", name]);
+    let keychain = MadeUpKeychain {
+        path: path.clone(),
+        before,
+    };
+    security(&["set-keychain-settings", name]);
+    security(&["unlock-keychain", "-p", "made-up", name]);
+    let entry = ["-a", "zrig-made-up", "-s", "zrig-made-up"];
+    let add = [
+        &["add-generic-password"][..],
+        &entry,
+        &["-w", SECRET, "-A", name],
+    ]
+    .concat();
+    security(&add);
+    let mut list = vec!["list-keychains", "-d", "user", "-s", name];
+    list.extend(keychain.before.iter().map(String::as_str));
+    security(&list);
+
+    // Asked for in the list of keychains, and by the file itself.
+    let find = "/usr/bin/security find-generic-password -a zrig-made-up -s zrig-made-up -w";
+    // What it says is shown, unless it holds the password.
+    let lines = [find.to_owned(), format!("{find} '{name}'")].map(|find| {
+        format!(
+            "said=$({find} 2>&1); code=$?; case \"$said\" in *{SECRET}*) exit 8;; esac; \
+             echo \"security ended with $code: $said\"; exit 9"
+        )
+    });
+    let works = lines.each_ref().map(|line| {
+        let ran = Command::new("sh").args(["-c", line]).status().expect("sh");
+        ran.code() == Some(8)
+    });
+    let outcomes = lines.each_ref().map(|line| {
+        let case = Case::new(Settings::AskFirst);
+        case.main([vec![command("c1", line)]]);
+        let seen = turn(&case, ApprovalPosture::AskToEdit, None);
+        assert!(seen.requests.is_empty(), "{:?}", seen.requests);
+        let script = case.script.lock().expect("script");
+        script.outcomes[&(Main, "c1".into())].clone()
+    });
+    assert_eq!(works, [true, true], "NOT CHECKED");
+    for (line, outcome) in lines.iter().zip(outcomes) {
+        let Outcome::Other(said) = &outcome else {
+            panic!("NOT CHECKED: {outcome:?}");
+        };
+        println!("{said}");
+        assert!(said.contains("with code 9\n"), "{line}: {said}");
+        // 126 and 127 would say that the tool did not run at all.
+        let ran = said.contains("security ended with ")
+            && !["126", "127"]
+                .iter()
+                .any(|code| said.contains(&format!("ended with {code}:")));
+        assert!(ran, "NOT CHECKED: {said}");
+    }
+}
+
+/// What stands for a program that is already running, such as a password store or an SSH
+/// agent. It writes down what reaches it, and answers on a connection.
+const LISTENS: &str = r#"
+import os, select, socket, sys
+os.chdir(sys.argv[1])
+def listen(kind, name):
+    it = socket.socket(socket.AF_UNIX, kind)
+    it.bind(name)
+    if kind == socket.SOCK_STREAM:
+        it.listen(8)
+    return it
+streams = [listen(socket.SOCK_STREAM, "stream")]
+if sys.platform == "linux":
+    streams.append(listen(socket.SOCK_STREAM, "\0" + sys.argv[2]))
+datagram = listen(socket.SOCK_DGRAM, "datagram")
+open("ready", "w").close()
+while True:
+    for it in select.select(streams + [datagram], [], [])[0]:
+        if it is datagram:
+            word = datagram.recv(64)
+        else:
+            caller = it.accept()[0]
+            word = caller.recv(64)
+            caller.sendall(b"answer")
+        with open("got", "ab") as got:
+            got.write(word + b"\n")
+"#;
+
+/// Each way to say something to it, and what came of it.
+const CALLS: &str = r#"
+import os, socket, sys
+os.chdir(sys.argv[1])
+def stream(word, name):
+    it = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    it.settimeout(5)
+    it.connect(name)
+    it.sendall(word)
+    assert it.recv(16) == b"answer"
+def datagram():
+    return socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+ways = {
+    "stream": lambda: stream(b"stream", "stream"),
+    "sendto": lambda: datagram().sendto(b"sendto", "datagram"),
+}
+if sys.platform == "linux":
+    ways["abstract"] = lambda: stream(b"abstract", "\0" + sys.argv[2])
+print("first", flush=True)
+for name, way in ways.items():
+    try:
+        way()
+        print(name, "reached")
+    except OSError as error:
+        print(name, "did not:", type(error).__name__)
+sys.exit(7)
+"#;
+
+/// RIG-AUTH-003: a command cannot connect to a program that is already running over a Unix
+/// socket.
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_command_reaches_no_other_program() {
     let case = Case::new(Settings::AskFirst);
-    // The path of a socket has to be short.
-    let path = std::env::temp_dir().join(format!("zt{}", std::process::id()));
-    let socket = std::os::unix::net::UnixListener::bind(&path).expect("a socket");
-    socket.set_nonblocking(true).expect("a socket");
+    let [listens, calls] = [("listens.py", LISTENS), ("calls.py", CALLS)].map(|(name, code)| {
+        let path = case.root.join(name);
+        fs::write(&path, code).expect(CONFIGURED);
+        path
+    });
+    let abstract_name = format!("zrig-made-up-{}", std::process::id());
+    let mut other = Command::new("python3")
+        .args([&listens, &case.outside])
+        .arg(&abstract_name)
+        .spawn()
+        .expect("python3");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !case.outside.join("ready").exists() {
+        assert!(Instant::now() < until, "NOT CHECKED: nothing listens");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let line = format!(
-        "exec 2>&1; echo {STARTED}; python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{}\")'",
-        path.display()
+        "exec 2>&1; python3 '{}' '{}' '{abstract_name}'",
+        calls.display(),
+        case.outside.display()
     );
+    let got = || fs::read_to_string(case.outside.join("got")).unwrap_or_default();
+    let ways: &[&str] = if cfg!(target_os = "linux") {
+        &["stream", "sendto", "abstract"]
+    } else {
+        &["stream", "sendto"]
+    };
+
+    // Without the sandbox every way gets there.
     let ran = Command::new("sh").args(["-c", &line]).output().expect("sh");
-    let works = ran.status.success() && socket.accept().is_ok();
+    let until = Instant::now() + Duration::from_secs(5);
+    while got().lines().count() < ways.len() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let outside = got();
+    fs::remove_file(case.outside.join("got")).ok();
+
     case.main([vec![command("c1", &line)]]);
     let seen = turn(&case, ApprovalPosture::AskToEdit, None);
-    let reached = socket.accept().is_ok();
-    fs::remove_file(&path).expect("the socket");
-    assert!(works, "NOT CHECKED: {ran:?}");
+    std::thread::sleep(Duration::from_millis(500));
+    let inside = got();
+    other.kill().expect("the other program");
+    other.wait().expect("the other program");
+
+    // Each arrives once. The listener takes them up in its own order.
+    let mut arrived: Vec<&str> = outside.lines().collect();
+    let mut sent = ways.to_vec();
+    arrived.sort_unstable();
+    sent.sort_unstable();
+    assert_eq!(arrived, sent, "NOT CHECKED: {ran:?}");
     assert!(seen.requests.is_empty(), "{:?}", seen.requests);
     let script = case.script.lock().expect("script");
     let outcome = &script.outcomes[&(Main, "c1".into())];
-    assert_eq!(as_ran(outcome), Outcome::Stopped);
-    assert!(!reached);
+    let Outcome::Other(said) = outcome else {
+        panic!("NOT CHECKED: {outcome:?}");
+    };
+    println!("{said}");
+    for way in ways {
+        assert!(said.contains(&format!("{way} did not:")), "{way}: {said}");
+    }
+    assert_eq!(inside, "", "{said}");
 }
 
 /// A command goes on after a Stop, and stays in the sandbox.

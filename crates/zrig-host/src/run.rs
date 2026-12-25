@@ -9,7 +9,7 @@ use zrig_core::{Call, Name, Signal, Task};
 use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
 use zrig_provider::{
     Access, Approver, Ask, Body, CallbackReply, CapabilityRecord, Connection, Event, Exit, Input,
-    Level, OpId, Operation, Output, Request, RequestId, Sandbox,
+    Level, OpId, Operation, Output, ProviderSessionId, Request, RequestId, Sandbox,
 };
 
 /// Translates between one connection and the session logic. It calls neither.
@@ -120,6 +120,7 @@ pub struct Run<B> {
     /// sent, and that the answer closed its request. Each has the number of writes
     /// that must have been done for it.
     unsent: VecDeque<(u64, Signal)>,
+    session: Option<ProviderSessionId>,
     broken: bool,
     /// Whether the adapter hands messages over at once. A run can be ready before that, if
     /// the provider is at work already.
@@ -167,6 +168,7 @@ impl<B: Bridge> Run<B> {
             writes: 0,
             written: 0,
             unsent: VecDeque::new(),
+            session: None,
             broken: false,
             open: false,
             delayed_at: None,
@@ -199,6 +201,38 @@ impl<B: Bridge> Run<B> {
             }
         }
         run
+    }
+
+    /// The provider's name for the session that was opened, if it has said one.
+    pub fn session(&self) -> Option<&ProviderSessionId> {
+        self.session.as_ref()
+    }
+
+    /// The names are of programs that zrig has ended outside the provider's session.
+    pub fn has_ended_apart(&mut self, names: &[String]) {
+        self.says(
+            "zrig has ended programs that were still running apart from the provider.",
+            names,
+        );
+    }
+
+    /// Call this before the exit is seen if what the provider has started may not all have
+    /// ended. `names` are those of their programs, as far as the host has them.
+    /// Returns what it says.
+    pub fn leaves_something(&mut self, names: &[String]) -> String {
+        let text =
+            "Something that the provider has started may still be running. zrig did not end it.";
+        self.says(text, names)
+    }
+
+    fn says(&mut self, what: &str, names: &[String]) -> String {
+        let mut text = String::from(what);
+        if !names.is_empty() {
+            text = format!("{text} By name: {}.", names.join(", "));
+        }
+        let said = Signal::Notice { text: text.clone() };
+        self.acts.push_back(Act::Report(said));
+        text
     }
 
     /// Every task belongs to this run.
@@ -420,7 +454,8 @@ impl<B: Bridge> Run<B> {
         if event.run == self.connection.run() {
             self.judge(&mut event.body);
             self.hear(&event.body);
-            if matches!(event.body, Body::SessionReady { .. }) {
+            if let Body::SessionReady { session, .. } = &event.body {
+                self.session.clone_from(session);
                 self.opened();
             }
         }

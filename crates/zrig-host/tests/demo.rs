@@ -1,6 +1,8 @@
 //! The first demonstration without its two real views: the host with the real session
 //! logic, the bridge and the scripted provider in a process of its own.
 
+#[path = "support/programs.rs"]
+mod programs;
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -591,7 +593,7 @@ async fn a_bug_in_an_adapter_does_not_keep_the_host_from_stopping() {
             })
             .await;
         }
-        // The host gives up on a provider's thread after 11 seconds. This is not that.
+        // The host gives up on a provider's thread after 12 seconds. This is not that.
         let stopped = timeout(Duration::from_secs(10), hosted.stop()).await;
         stopped
             .unwrap_or_else(|_| panic!("it does not stop: {bug:?}"))
@@ -726,8 +728,13 @@ fn a_demo_host_stops_when_it_is_told_to_and_starts_again_as_the_same() {
 /// Another file with the same program. An update writes a new file, with a new time.
 fn put_copy(at: &Path) {
     let new = at.with_extension("new");
-    std::fs::copy(std::env::current_exe().unwrap(), &new).unwrap();
-    let file = std::fs::File::options().write(true).open(&new).unwrap();
+    programs::copy(std::env::current_exe().unwrap(), &new);
+    // Only Windows needs the file open for writing to set its time.
+    let file = std::fs::File::options()
+        .read(true)
+        .write(cfg!(windows))
+        .open(&new)
+        .unwrap();
     file.set_modified(std::time::SystemTime::now()).unwrap();
     drop(file);
     // Windows does not write over a program that runs, but it lets it be moved away.

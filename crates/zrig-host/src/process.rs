@@ -26,6 +26,8 @@ use zrig_store::Disk;
 
 use crate::find::Folders;
 use crate::host::{self, Host, HostError};
+#[cfg(unix)]
+use crate::left::{EVERY, Mark, Whole};
 use crate::listen::is_inside;
 use crate::logic;
 use crate::program::{Exactly, Program};
@@ -36,8 +38,21 @@ use crate::serve::{Inputs, Server};
 /// process that it started can still hold the pipe open.
 const LAST_OUTPUT: Duration = Duration::from_secs(1);
 
+/// What is closing down when its provider has exited may take this long.
+#[cfg(windows)]
+const GRACE: Duration = Duration::from_secs(1);
+
 /// How much longer than a provider may take to exit, a stop waits for its thread.
-const STOP_MARGIN: Duration = Duration::from_secs(5);
+/// On Unix, ending what a provider has started can take eight seconds of this.
+const STOP_MARGIN: Duration = Duration::from_secs(12);
+
+/// The provider's exit code, the names of what was ended outside its session, and an
+/// error if something may still be running.
+type Finished = (Option<i32>, Option<Vec<String>>, Result<(), Vec<String>>);
+
+/// Windows has no looks, see [`Provided::look`].
+#[cfg(windows)]
+const EVERY: Duration = Duration::from_secs(1);
 
 const READ: usize = 16 * 1024;
 
@@ -86,6 +101,10 @@ pub struct Over {
     /// Why, as far as the host knows. If it does not, [`Run::warning`], which may still be
     /// about something else.
     pub said: Option<String>,
+    /// Something that the provider had started may still be running.
+    pub left: bool,
+    /// What the session says of that, with the names that the host has.
+    pub left_words: Option<String>,
     /// What this host found as the provider's program when it started the run. Another
     /// process may look in other folders.
     pub program: Option<PathBuf>,
@@ -102,6 +121,9 @@ struct Latest {
     program: Option<PathBuf>,
     /// [`Run::warning`] of the run that ends now.
     warning: Option<String>,
+    /// [`Over::left`] of that run.
+    left: bool,
+    left_words: Option<String>,
 }
 
 type Shared = Arc<Mutex<Latest>>;
@@ -306,6 +328,8 @@ impl Reports {
                 reason,
                 exit_code,
                 said: detail.or_else(|| latest.warning.take()),
+                left: latest.left,
+                left_words: latest.left_words.take(),
                 program: latest.program.clone(),
             });
         }
@@ -375,6 +399,8 @@ where
         let mut latest = latest(&reports.latest);
         latest.over = None;
         latest.warning = None;
+        latest.left_words = None;
+        latest.left = false;
         latest.agreed.take()
     };
     let mut found = None;
@@ -390,6 +416,8 @@ where
             });
         }
     };
+    // Until somebody has looked.
+    latest(&reports.latest).left = true;
     let (stdin, mut stdout) = child.pipes();
     let (to_write, writes) = mpsc::unbounded_channel();
     let (tell, mut written) = mpsc::unbounded_channel();
@@ -405,17 +433,36 @@ where
     let mut exited = false;
     // When to stop waiting for the other one of its exit and the end of its output.
     let mut give_up: Option<Instant> = None;
+    // When to look next at what hangs on the provider. There is a reason to while a turn
+    // runs, while something does, and when a command starts or ends.
+    let mut in_turn = false;
+    let mut look_at: Option<Instant> = None;
     loop {
         while let Some(act) = run.next_act() {
             match act {
                 Act::Write(bytes) => drop(to_write.send(Some(bytes))),
-                Act::CloseInput => drop(to_write.send(None)),
+                Act::CloseInput => {
+                    // It may exit right away, and its children then have other parents.
+                    child.look();
+                    drop(to_write.send(None));
+                }
                 // Only a provider with a callback gets here, and none is started.
                 Act::Reply { .. } => {}
                 Act::Kill => child.kill(),
                 Act::Report(signal) => {
-                    if matches!(signal, Signal::Ended { .. }) {
-                        latest(&reports.latest).warning = run.warning().map(Into::into);
+                    match signal {
+                        Signal::Ended { .. } => {
+                            latest(&reports.latest).warning = run.warning().map(Into::into);
+                        }
+                        Signal::TurnStarted { .. } => {
+                            in_turn = true;
+                            look_at = Some(Instant::now());
+                        }
+                        Signal::TurnEnded { .. } => in_turn = false,
+                        Signal::ItemStarted { .. } | Signal::ItemEnded { .. } => {
+                            look_at = Some(Instant::now());
+                        }
+                        _ => {}
                     }
                     if !report(signal) {
                         // The host has stopped, so nobody can steer it any more.
@@ -428,9 +475,27 @@ where
         if run.has_ended() {
             return true;
         }
+        if look_at.is_some_and(|at| at <= Instant::now()) {
+            let is_under = child.look();
+            look_at = (in_turn || is_under).then(|| Instant::now() + EVERY);
+        }
         if exited && !reading {
             // Nothing that it leaves behind goes on.
-            let code = child.finish().await;
+            let (code, apart, left) = child.finish().await;
+            #[cfg(unix)]
+            let left = left.and_then(|()| {
+                let sign = run.session().and_then(|it| setup.provider.sign(it));
+                let is_there = sign.is_some_and(|sign| crate::left::is_left(&sign));
+                if is_there { Err(Vec::new()) } else { Ok(()) }
+            });
+            latest(&reports.latest).left = left.is_err();
+            if let Some(names) = apart {
+                run.has_ended_apart(&names);
+            }
+            if let Err(names) = left {
+                let words = run.leaves_something(&names);
+                latest(&reports.latest).left_words = Some(words);
+            }
             run.seen(now(), Seen::Input(Input::Exited(Exit { code })));
             continue;
         }
@@ -447,6 +512,7 @@ where
                 }
                 Some(Order::Stop) => {
                     *stopping = true;
+                    child.look();
                     run.stop(now());
                 }
                 None => {
@@ -477,6 +543,8 @@ where
                 give_up = Some(Instant::now() + LAST_OUTPUT);
             }
             () = sleep_until(wake.unwrap_or(began)), if wake.is_some() => run.tick(now()),
+            // The look itself is above.
+            () = sleep_until(look_at.unwrap_or(began)), if look_at.is_some() => {}
             () = sleep_until(give_up.unwrap_or(began)), if give_up.is_some() => {
                 give_up = None;
                 reading = false;
@@ -550,7 +618,8 @@ fn launch(
     if provider.needs_callback() {
         return Err("This host cannot run a provider that calls back yet.".into());
     }
-    let Some(spec) = provider.launch(open, None) else {
+    #[cfg_attr(windows, expect(unused_mut))]
+    let Some(mut spec) = provider.launch(open, None) else {
         return Err("This host can only run a provider that has a process.".into());
     };
     if let Some(own) = own.iter().find(|own| is_inside(own, &spec.cwd)) {
@@ -573,7 +642,15 @@ fn launch(
             program.display()
         ));
     }
-    match spawn(&program, &spec, &folders) {
+    #[cfg(unix)]
+    let spawned = Mark::new().and_then(|mark| {
+        let (name, value) = mark.variable();
+        spec.args.splice(..0, provider.hand_on(name, value));
+        spawn(&program, &spec, &folders, mark)
+    });
+    #[cfg(windows)]
+    let spawned = spawn(&program, &spec, &folders);
+    match spawned {
         Ok(child) => Ok((child, noted)),
         Err(error) => Err(format!("Cannot start {}: {error}", program.display())),
     }
@@ -581,7 +658,12 @@ fn launch(
 
 /// The provider's `PATH` has absolute folders only. It may be a script whose interpreter
 /// is looked up there.
-fn spawn(program: &Path, spec: &LaunchSpec, folders: &Folders) -> io::Result<Provided> {
+fn spawn(
+    program: &Path,
+    spec: &LaunchSpec,
+    folders: &Folders,
+    #[cfg(unix)] mark: Mark,
+) -> io::Result<Provided> {
     let mut command = Command::new(program);
     let passed = spec.pass_env.iter().filter_map(|name| {
         let is_path = name == "PATH" || cfg!(windows) && name.eq_ignore_ascii_case("PATH");
@@ -605,6 +687,9 @@ fn spawn(program: &Path, spec: &LaunchSpec, folders: &Folders) -> io::Result<Pro
     // Without it, a command script looks in the working directory before `PATH`.
     #[cfg(windows)]
     command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    #[cfg(unix)]
+    return Provided::start(command, mark);
+    #[cfg(windows)]
     Provided::start(command)
 }
 
@@ -616,6 +701,12 @@ struct Provided {
     /// Comes when any child of this process has ended.
     #[cfg(unix)]
     ended: tokio::signal::unix::Signal,
+    /// The provider with everything that it starts. Gone once all of that was ended.
+    #[cfg(unix)]
+    whole: Option<Whole>,
+    /// It has exited, and nobody has killed it.
+    #[cfg(unix)]
+    by_itself: bool,
     /// The provider's job object, with the provider's own process in it.
     #[cfg(windows)]
     job: Box<dyn process_wrap::tokio::ChildWrapper>,
@@ -623,14 +714,26 @@ struct Provided {
 
 #[cfg(unix)]
 impl Provided {
-    fn start(mut command: Command) -> io::Result<Self> {
-        // Its own group, so that its children can be stopped with it, and so that
-        // Ctrl-C in the host's terminal does not reach it.
-        command.process_group(0);
+    fn start(mut command: Command, mark: Mark) -> io::Result<Self> {
+        use process_wrap::tokio::{CommandWrap, ProcessSession};
         // Before the start, so that no end is missed.
         let ended = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
-        let process = command.spawn()?;
-        Ok(Self { process, ended })
+        let (name, value) = mark.variable();
+        command.env(name, value);
+        // Its own session, and with it its own group, so that its children can be found and
+        // stopped with it, and so that Ctrl-C in the host's terminal does not reach it.
+        let mut command = CommandWrap::from(command);
+        let child = command.wrap(ProcessSession).spawn()?.into_inner();
+        let child: Box<dyn std::any::Any> = child;
+        let process = *child.downcast::<Child>().expect("only one thing wraps it");
+        let mut provided = Self {
+            process,
+            ended,
+            whole: None,
+            by_itself: false,
+        };
+        provided.whole = provided.id().map(|id| mark.started(id));
+        Ok(provided)
     }
 
     fn pipes(&mut self) -> (ChildStdin, ChildStdout) {
@@ -646,22 +749,44 @@ impl Provided {
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
         while let Some(id) = self.id() {
             // It is a child of this process, so an error can only mean that it is gone.
-            if !matches!(waitid(WaitId::Pid(id), options), Ok(None)) {
-                return;
+            match waitid(WaitId::Pid(id), options) {
+                Ok(None) => {}
+                Ok(Some(status)) => {
+                    self.by_itself = status.exited();
+                    return;
+                }
+                Err(_) => return,
             }
             self.ended.recv().await;
         }
     }
 
+    /// Looks at what hangs on the provider. True if another look is soon due.
+    fn look(&mut self) -> bool {
+        self.whole.as_mut().is_some_and(Whole::look)
+    }
+
     /// Stops what the provider has left behind once it has exited, and only then collects
-    /// its exit status. Returns its code, if it has one.
-    async fn finish(&mut self) -> Option<i32> {
+    /// its exit status. Returns its code, if it has one, the names of what it has ended
+    /// outside the provider's session, and what of the rest may still be running.
+    async fn finish(&mut self) -> Finished {
+        if !self.by_itself {
+            self.kill();
+        }
+        // It has exited, so nothing waits for this thread but the end of the run.
+        let whole = self.whole.take();
+        let ended = whole.map(|mut it| it.end_all(self.by_itself));
+        let (apart, left) = ended.map_or((None, Ok(())), |it| (it.apart, it.left));
+        // Its own group, also if nobody could look.
         self.kill();
-        self.process.wait().await.ok()?.code()
+        let status = self.process.wait().await.ok();
+        (status.and_then(|status| status.code()), apart, left)
     }
 
     /// Does nothing once the exit status was collected.
     fn kill(&mut self) {
+        // While it still runs, its children have it as their parent.
+        self.look();
         if let Some(group) = self.id() {
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
         }
@@ -700,10 +825,19 @@ impl Provided {
         let _ = self.job.inner_mut().wait().await;
     }
 
-    /// Stops what the provider has left behind once it has exited. Returns its exit code.
-    async fn finish(&mut self) -> Option<i32> {
-        self.kill();
-        self.job.inner_mut().wait().await.ok()?.code()
+    /// The job holds all that the provider starts, so there is nothing to look for.
+    fn look(&mut self) -> bool {
+        false
+    }
+
+    /// Stops what the provider has left behind once it has exited. Returns its exit code,
+    /// and whether the rest was ended too. Windows does not say what that was.
+    async fn finish(&mut self) -> Finished {
+        // What is closing down gets a moment. This ends once nothing is left in the job.
+        let _ = timeout(GRACE, self.job.wait()).await;
+        let is_all = self.job.start_kill().map_err(|_| Vec::new());
+        let status = self.job.inner_mut().wait().await.ok();
+        (status.and_then(|status| status.code()), None, is_all)
     }
 
     fn kill(&mut self) {
@@ -714,6 +848,11 @@ impl Provided {
 impl Drop for Provided {
     fn drop(&mut self) {
         self.kill();
+        #[cfg(unix)]
+        if let Some(mut whole) = self.whole.take() {
+            // Nobody is left to hear of it.
+            let _ = whole.end_all(false);
+        }
     }
 }
 

@@ -2,6 +2,8 @@
 //! installed Codex, with a local server in the place of the model. No account, key or
 //! model call, and a `CODEX_HOME` of its own.
 
+#[path = "../../zrig-host/tests/support/programs.rs"]
+mod programs;
 #[path = "../../zrig-host/tests/support/running.rs"]
 #[allow(dead_code)]
 mod running;
@@ -54,6 +56,7 @@ const KEYS: &str = "look for keys";
 const SECRET: &str = "a-secret-that-is-made-up";
 const LISTED: &str = "a-name-that-nobody-told-the-model.txt";
 const AWAY: &str = "think while I am away";
+const QUIET: &str = "run something that prints nothing";
 
 /// In the place of the model. It holds back its answer to a prompt that starts with
 /// "think" until the test lets it go.
@@ -65,7 +68,7 @@ struct Model {
 }
 
 fn prompts(request: &Value) -> Vec<String> {
-    let known = [HELLO, EDIT, WAIT, AGAIN, AWAY, LIST, KEYS];
+    let known = [HELLO, EDIT, WAIT, AGAIN, AWAY, LIST, KEYS, QUIET];
     let items = request["input"].as_array().map_or(&[][..], Vec::as_slice);
     let texts = items
         .iter()
@@ -151,6 +154,8 @@ fn answer(prompts: &[String], request: &Value, count: usize, wait: &Mutex<Receiv
             say("I see the file")
         }
         Some(LIST) => say("I was not allowed to"),
+        Some(QUIET) if !told => stand_in::command("quiet", "./quiet"),
+        Some(QUIET) => say("it has ended"),
         Some(HELLO) => say("hello from the model"),
         Some(AGAIN) => say("I know it"),
         Some(WAIT | AWAY) => {
@@ -246,6 +251,41 @@ impl Place {
         said
     }
 
+    /// The process numbers of the host and of Codex.
+    #[cfg(unix)]
+    fn host_and_codex(&self) -> (i32, i32) {
+        // The program itself, not the script that npm puts before it.
+        let all = processes();
+        let place_of = self.state.path().display().to_string();
+        let host = all
+            .iter()
+            .find(|it| it.2.contains("--serve") && it.2.contains(&place_of));
+        let host = host.expect("the host runs").0;
+        let mut codex = host;
+        while let Some(next) = all
+            .iter()
+            .find(|it| it.1 == codex && it.2.contains("app-server"))
+        {
+            codex = next.0;
+        }
+        assert_ne!(codex, host, "Codex runs");
+        (host, codex)
+    }
+
+    /// What `zrig` prints for a command that shows no view.
+    #[cfg(unix)]
+    fn zrig_prints(&self, folder: &Path, arguments: &[&str]) -> String {
+        let output = Process::new(env!("CARGO_BIN_EXE_zrig"))
+            .args(arguments)
+            .current_dir(folder)
+            .env("CODEX_HOME", self.root.join("codex"))
+            .env("XDG_STATE_HOME", self.state.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "zrig {arguments:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
     /// Where the session of `folder` is kept.
     fn session(&self, folder: &Path) -> PathBuf {
         let folder = folder.canonicalize().unwrap();
@@ -316,6 +356,48 @@ fn says_it_reads(replica: &Replica) -> bool {
 fn ended(replica: &Replica, turns: usize) -> Option<&TurnOutcome> {
     let all = &replica.state().turns;
     all.last().filter(|_| all.len() == turns)?.outcome.as_ref()
+}
+
+/// RIG-AUTH-003: where the check of the sandbox doesn't pass, the session says how to go on,
+/// and that works. `inherit = "none"` leaves commands without `PATH`, and then Codex's sandbox
+/// doesn't start on an Ubuntu that keeps namespaces to the programs it names.
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn rig_auth_003_a_session_that_fails_the_sandbox_check_says_how_to_go_on() {
+    check_version();
+    let model = Model::start();
+    let place = Place::new("no-path", &model);
+    let config = place.root.join("codex/config.toml");
+    let own = fs::read_to_string(&config).unwrap();
+    let rule = "\n[shell_environment_policy]\ninherit = \"none\"\n";
+    fs::write(&config, own + rule).unwrap();
+    let project = place.folder("app");
+    place.zrig(&project, &["--provider", "codex"]);
+    let mut view = place.attach(&project);
+    view.until("ready or ended", |view, _| {
+        let run = view.state().run.as_ref().map(|run| run.status);
+        matches!(run, Some(RunStatus::Ready | RunStatus::Ended))
+    })
+    .await;
+    let replica = view.replica.as_ref().unwrap();
+    let ended = replica.state().run.as_ref().unwrap().status == RunStatus::Ended;
+    let restricted = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+    let restricted = fs::read_to_string(restricted).is_ok_and(|value| value.trim() == "1");
+    assert_eq!(ended, restricted && reads_here(), "{:?}", replica.state());
+    if !ended {
+        return;
+    }
+    let mut items = replica.state().items.iter();
+    let says = "After `zrig stop`, `zrig --mode edits` starts without it.";
+    assert!(
+        items.any(|item| item.kind == ItemKind::Notice && item.text.contains(says)),
+        "{:?}",
+        replica.state()
+    );
+    drop(view);
+    place.zrig(&project, &["stop"]);
+    place.zrig(&project, &["--mode", "edits"]);
+    until_ready(&mut place.attach(&project)).await;
 }
 
 /// Whether Codex can read by itself here. The tests of the adapter say where that is true.
@@ -507,7 +589,6 @@ async fn codex_reads_by_itself_in_a_new_session() {
 #[tokio::test]
 #[ignore = "needs codex installed"]
 async fn codex_can_not_read_keys_or_the_files_of_zrig() {
-    use std::os::unix::fs::PermissionsExt;
     check_version();
     if !reads_here() {
         return;
@@ -523,8 +604,7 @@ async fn codex_can_not_read_keys_or_the_files_of_zrig() {
     // It is Codex itself, and says which process that is.
     let program = place.root.join("says");
     let words = "#!/bin/sh\necho $$ > \"$0.pid\"\nexec codex \"$@\"\n";
-    fs::write(&program, words).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    programs::script(&program, words, 0o700);
     let program = program.to_str().unwrap();
     place.zrig(&project, &["--provider", "codex", "--program", program]);
     let mut view = place.attach(&project);
@@ -739,4 +819,214 @@ async fn a_person_works_with_codex_through_the_host() {
         shows(view, "I have thought") && ended(view, turns) == Some(&TurnOutcome::Completed)
     })
     .await;
+}
+
+/// Every process: its ID, its parent's, and its command with the environment behind it.
+#[cfg(unix)]
+fn processes() -> Vec<(i32, i32, String)> {
+    // Each system has its own way to ask for all of that.
+    let all = if cfg!(target_os = "macos") {
+        "-AEww"
+    } else {
+        "axeww"
+    };
+    let listed = Process::new("ps")
+        .args([all, "-o", "pid=,ppid=,command="])
+        .output();
+    let listed = listed.unwrap();
+    assert!(listed.status.success());
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let mut all = Vec::new();
+    for line in listed.lines() {
+        let mut words = line.split_ascii_whitespace();
+        let mut id = || words.next().unwrap().parse().unwrap();
+        let ids = (id(), id());
+        all.push((ids.0, ids.1, line.to_owned()));
+    }
+    all
+}
+
+#[cfg(unix)]
+fn end(process: i32) {
+    let id = rustix::process::Pid::from_raw(process).unwrap();
+    rustix::process::kill_process(id, rustix::process::Signal::KILL).unwrap();
+}
+
+/// Longer than the host lets pass between two looks while a turn runs.
+#[cfg(unix)]
+const SEEN: Duration = Duration::from_secs(2);
+
+/// Kills Codex while it runs a command that prints nothing, `after` the command has started.
+/// Returns whether the command got to its end, and whether the session says that something
+/// may go on.
+#[cfg(unix)]
+async fn codex_is_killed(name: &str, config: &str, after: Duration) -> (bool, bool) {
+    let model = Model::start();
+    let place = Place::new(&format!("quiet-{name}"), &model);
+    let home = place.root.join("codex");
+    let mut all = fs::read_to_string(home.join("config.toml")).unwrap();
+    all += config;
+    fs::write(home.join("config.toml"), all).unwrap();
+    fs::create_dir_all(home.join("rules")).unwrap();
+    let rule = "prefix_rule(pattern=[\"./quiet\"], decision=\"allow\")\n";
+    fs::write(home.join("rules/default.rules"), rule).unwrap();
+    let project = place.folder("app");
+    let quiet = project.join("quiet");
+    // What ends it has to reach what the command's shell has started, too.
+    let text = "#!/bin/sh\n/usr/bin/touch early\n/bin/sh -c '/bin/sleep 10; /usr/bin/touch late'\n";
+    programs::script(&quiet, text, 0o755);
+
+    place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
+    let mut view = place.attach(&project);
+    until_ready(&mut view).await;
+    view.submit("quiet", QUIET);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !project.join("early").exists() {
+        assert!(Instant::now() < until, "the command never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let started = Instant::now();
+    tokio::time::sleep(after).await;
+    let (_, codex) = place.host_and_codex();
+    end(codex);
+    view.until("the end of the run", |view, _| {
+        let run = view.state().run.as_ref();
+        run.is_some_and(|run| run.status == RunStatus::Ended)
+    })
+    .await;
+    let state = format!("{:?}", view.replica.as_ref().unwrap().state());
+    let left = Duration::from_secs(12).saturating_sub(started.elapsed());
+    tokio::time::sleep(left).await;
+    let says_so = state.contains("may still be running");
+    (project.join("late").exists(), says_so)
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: if Codex itself is killed, the command that it was running
+/// ends too, whatever the person's settings give to commands. On a Mac it goes on unless the
+/// host ends it. The host finds it by where it hangs, and not by its environment.
+///
+/// It can end only what it has seen there. A command that has only just started may go on,
+/// and then the session says so.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn no_command_goes_on_after_codex_was_killed() {
+    check_version();
+    let policy = |rule| format!("\n[shell_environment_policy]\n{rule}\n");
+    let [core, none, only] = [
+        "inherit = \"core\"",
+        "inherit = \"none\"",
+        "include_only = [\"PATH\"]",
+    ]
+    .map(policy);
+    let (plain, core, none, only, at_once, at_once_only) = tokio::join!(
+        codex_is_killed("plain", "", SEEN),
+        codex_is_killed("core", &core, SEEN),
+        codex_is_killed("none", &none, SEEN),
+        codex_is_killed("only", &only, SEEN),
+        codex_is_killed("at-once", "", Duration::ZERO),
+        codex_is_killed("at-once-only", &only, Duration::ZERO),
+    );
+    println!("got to its end, and said so: {plain:?} {core:?} {none:?} {only:?}");
+    println!("killed at once: {at_once:?} {at_once_only:?}");
+    assert_eq!([plain, core, none, only], [(false, false); 4]);
+    // It never goes on without a word.
+    for (got_to_its_end, says_so) in [at_once, at_once_only] {
+        assert!(!got_to_its_end || says_so);
+    }
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: a server that a command has started goes on after the
+/// command has ended, also after a stop. `zrig stop` says so and names it.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn zrig_stop_says_what_it_has_left() {
+    check_version();
+    let model = Model::start();
+    let place = Place::new("left", &model);
+    let home = place.root.join("codex");
+    fs::create_dir_all(home.join("rules")).unwrap();
+    let rule = "prefix_rule(pattern=[\"./quiet\"], decision=\"allow\")\n";
+    fs::write(home.join("rules/default.rules"), rule).unwrap();
+    let project = place.folder("app");
+    let quiet = project.join("quiet");
+    // With `set -m` it has a group of its own, so Codex doesn't end it with the command.
+    let server = "#!/bin/bash\nset -m\n/bin/sleep 23.5 </dev/null >/dev/null 2>&1 &\n";
+    programs::script(&quiet, server, 0o755);
+
+    place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
+    let mut view = place.attach(&project);
+    until_ready(&mut view).await;
+    view.submit("quiet", QUIET);
+    view.until("the turn's end", |view, _| ended(view, 1).is_some())
+        .await;
+    let said = place.zrig_prints(&project, &["stop"]);
+
+    // Only the one that this test has started.
+    let its_own = place.root.display().to_string();
+    let left: Vec<i32> = processes()
+        .into_iter()
+        .filter(|it| it.2.contains("sleep 23.5") && it.2.contains(&its_own))
+        .map(|it| it.0)
+        .collect();
+    left.iter().copied().for_each(end);
+    assert!(!left.is_empty(), "the server did not go on: {said}");
+    let words = "may still be running. zrig did not end it. By name: sleep.";
+    assert!(
+        said.contains("zrig: stopped") && said.contains(words),
+        "{said}"
+    );
+}
+
+/// Codex has an MCP server that ignores that its input closes. Returns whether that goes on.
+#[cfg(unix)]
+async fn tool_server_goes_on(how: &str) -> bool {
+    let model = Model::start();
+    let place = Place::new(&format!("tool-{how}"), &model);
+    let beats = place.root.join("beats");
+    let config = place.root.join("codex/config.toml");
+    let server = format!(
+        "\n[mcp_servers.deaf]\ncommand = \"/bin/sh\"\nargs = [\"-c\", \"while :; do echo beat >> \
+         '{}'; /bin/sleep 0.05; done\"]\n",
+        beats.display()
+    );
+    fs::write(&config, fs::read_to_string(&config).unwrap() + &server).unwrap();
+    let project = place.folder("app");
+    place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
+    let count = || fs::read(&beats).map_or(0, |all| all.len());
+    let until = Instant::now() + Duration::from_secs(20);
+    while count() == 0 {
+        assert!(Instant::now() < until, "the server never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (host, codex) = place.host_and_codex();
+    match how {
+        "codex" => end(codex),
+        "host" => end(host),
+        _ => drop(place.zrig(&project, &["stop"])),
+    }
+    let until = Instant::now() + Duration::from_secs(6);
+    loop {
+        let before = count();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if count() == before || Instant::now() > until {
+            return count() != before;
+        }
+    }
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: Codex gives its MCP servers only a few variables, so the host
+/// finds them by the session that they belong to.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn no_tool_server_goes_on_without_codex() {
+    check_version();
+    let goes_on = tokio::join!(
+        tool_server_goes_on("codex"),
+        tool_server_goes_on("host"),
+        tool_server_goes_on("stop"),
+    );
+    assert_eq!(goes_on, (false, false, false));
 }

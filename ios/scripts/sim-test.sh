@@ -48,7 +48,11 @@ fi
 pauses=$build/app-pauses.ndjson
 xcrun simctl spawn "$udid" log show --style ndjson --start "$started" \
   --predicate 'subsystem == "dev.zestful.zrig.mobile" AND category == "stall"' >"$pauses" || true
-record=$(python3 -I scripts/ui_record.py "$log" "$pauses") || record="ZRIG-STALL: the record could not be read"
+# And, on top, each failed test whose record holds a loss of focus that nothing
+# explains. That record is kept in a file of its own, for CI to upload (ZRIG-91).
+kept=${RUNNER_TEMP:-$build}/focus-lost.txt
+rm -f "$kept"
+record=$(python3 -I scripts/ui_record.py "$log" "$pauses" "$kept") || record="ZRIG-STALL: the record could not be read"
 printf '%s\n' "$record"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   printf '### UI test times, and pauses of the app of more than 2 s\n\n```\n%s\n```\n' "$record" >>"$GITHUB_STEP_SUMMARY"
