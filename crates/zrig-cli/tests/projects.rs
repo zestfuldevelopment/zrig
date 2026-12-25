@@ -3196,6 +3196,44 @@ fn a_yes_counts_after_the_program_has_moved() {
     }
 }
 
+/// RIG-LIFE-001, RIG-AUTH-003: the new session would never say what may still be running of
+/// the old one, so `zrig new` says it before it asks.
+#[test]
+fn zrig_new_says_what_may_still_be_running_of_the_old_session() {
+    const WORDS: &str = "Something that the provider has started may still be running.";
+    let home = Home::new("rest");
+    let folder = home.folder("app");
+    let program = program();
+    let new = ["new", "--provider", "codex", "--program", &program, "--yes"];
+    // What the last host of the session has said of its run.
+    let says = |session: &Path, words: serde_json::Value| {
+        let file = session.with_added_extension("host");
+        let mut host: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert!(host["over"].is_object(), "{host}");
+        host["over"]["left_words"] = words;
+        fs::write(file, host.to_string()).unwrap();
+    };
+    home.start(&folder, &[]);
+    let first = home.kept().remove(0);
+    home.until_ended(&first, 1);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    says(&first, WORDS.into());
+    let said = home.zrig(&folder, &new);
+    let of_first = format!("in session 1: {WORDS}");
+    assert!(said.good && said.err.contains(&of_first), "{}", said.err);
+
+    // Also where the host could not say it, the note beside the session does.
+    let second = home.kept().into_iter().find(|it| *it != first).unwrap();
+    home.until_ended(&second, 1);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    says(&second, serde_json::Value::Null);
+    fs::write(second.with_added_extension("unconfirmed"), "").unwrap();
+    let said = home.zrig(&folder, &new);
+    let of_second = "something that session 2 had started may still be running.";
+    assert!(said.good && said.err.contains(of_second), "{}", said.err);
+}
+
 /// RIG-LIFE-001, RIG-AUTH-003: however a host ends, the next `zrig` says so if nobody has
 /// seen that nothing is left of its provider.
 #[cfg(unix)]

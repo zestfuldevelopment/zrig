@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use zrig_core::Session;
 use zrig_core::proto::{RunEnd, State};
-use zrig_host::demo;
 #[cfg(unix)]
 use zrig_host::left::{Guard, stand_guard};
 use zrig_host::process::{Over, Runs};
