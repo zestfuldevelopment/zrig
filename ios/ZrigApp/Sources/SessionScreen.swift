@@ -505,6 +505,12 @@ private struct SampleNotice: View {
         #if DEBUG
             .accessibilityValue(
                 model.sampleHistory.isEmpty ? "none" : model.sampleHistory.map { "[\($0)]" }.joined())
+            .overlay(alignment: .trailing) {
+                Color.clear.frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityIdentifier("busiest")
+                    .accessibilityValue(String(format: "%.1f", Silences.shared.busiest))
+            }
         #endif
     }
 }

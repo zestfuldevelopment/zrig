@@ -1,31 +1,39 @@
 import XCTest
 
-/// Long sessions and long commands (ZRIG-125), on sample data. A list that stops
-/// answering shows up as a query that does not return in time.
+/// Long sessions and long commands (ZRIG-125), on sample data.
+///
+/// A layout that does not settle keeps the main thread at work. A runner's slow
+/// disk only makes it wait, sometimes for most of a minute. So an app that is
+/// slow to answer is waited for, and what fails a test is the processor time the
+/// main thread used in one silence, which the app's watch measures.
 final class LongSessionTests: XCTestCase {
-    /// Measured on GitHub's Macs: a swipe past a long command took 2 to 6 s with
-    /// the plain list, and more than 180 s with the lazy one.
-    private static let answers: TimeInterval = 30
+    /// In seconds of processor time. The lazy list took more than 90.
+    private static let busy = 20.0
+    /// By the clock, for an app that has stopped altogether.
+    private static let standstill: TimeInterval = 240
     private static let largest = [
         "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
     ]
 
     override func setUp() {
-        continueAfterFailure = false
+        // What XCTest reports while the app is silent is expected, and is not to
+        // end the test.
+        continueAfterFailure = true
     }
 
     @MainActor
     func testASwipePastALongCommandStillAnswers() {
         for command in ["unbroken-1024", "words-1024", "words-16384", "unbroken-16384"] {
-            swipePast(["--sample-command-\(command)"], command)
+            // One that fails is enough, and each may take minutes to do so.
+            guard swipePast(["--sample-command-\(command)"], command) else { return }
         }
-        swipePast(["--sample-command-words-1024"] + Self.largest, "words-1024 at the largest size")
+        _ = swipePast(["--sample-command-words-1024"] + Self.largest, "words-1024 at the largest size")
     }
 
     @MainActor
     func testALongSessionShowsItsNewestEntriesAndWhatIsOpen() {
         let app = launch(["--sample-history-200"])
-        XCTAssertTrue(app.staticTexts["Step 199."].exists)
+        XCTAssertTrue(answers(app.staticTexts["Step 199."]))
         XCTAssertTrue(app.staticTexts["Step 151."].exists)
         XCTAssertFalse(app.staticTexts["Step 149."].exists)
         XCTAssertEqual(app.buttons["earlier"].label, "Show earlier (150 more)")
@@ -40,6 +48,7 @@ final class LongSessionTests: XCTestCase {
         XCTAssertFalse(allow.isEnabled, "Allow is on although nobody has seen it")
         reach(allow, in: app) { $0.swipeDown(velocity: .fast) }
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: allow)], timeout: 10)
+        assertNotBusy(app, "200 entries")
     }
 
     @MainActor
@@ -52,7 +61,7 @@ final class LongSessionTests: XCTestCase {
             reach(earlier, in: app) { $0.swipeDown(velocity: .fast) }
             let start = Date()
             earlier.tap()
-            XCTAssertTrue(app.staticTexts["Step \(first - 50)."].waitForExistence(timeout: Self.answers))
+            XCTAssertTrue(answers(app.staticTexts["Step \(first - 50)."]))
             print("ZRIG-SIZE: 2000 entries: show earlier \(Date().timeIntervalSince(start)) s")
             XCTAssertTrue(app.staticTexts["Step \(first)."].isHittable, "the place was not kept")
             first -= 50
@@ -62,6 +71,7 @@ final class LongSessionTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Step 1999."].exists)
         XCTAssertEqual(app.buttons["later"].label, "Show later (100 more)")
         XCTAssertTrue(app.buttons["option-r1-allow"].exists)
+        assertNotBusy(app, "2,000 entries")
     }
 
     @MainActor
@@ -78,17 +88,58 @@ final class LongSessionTests: XCTestCase {
     }
 
     @MainActor
-    private func swipePast(_ arguments: [String], _ name: String) {
+    private func swipePast(_ arguments: [String], _ name: String) -> Bool {
         let app = launch(arguments)
         for swipe in 1...2 {
             let start = Date()
-            transcript(app).swipeDown(velocity: .slow)
-            XCTAssertTrue(app.staticTexts["sample-notice"].waitForExistence(timeout: Self.answers), name)
-            let took = Date().timeIntervalSince(start)
-            print("ZRIG-SIZE: \(name): swipe \(swipe) \(took) s")
-            XCTAssertLessThan(took, Self.answers, name)
+            patiently { transcript(app).swipeDown(velocity: .slow) }
+            guard assertNotBusy(app, name) else { return false }
+            print("ZRIG-SIZE: \(name): swipe \(swipe) \(Date().timeIntervalSince(start)) s")
         }
         app.terminate()
+        return true
+    }
+
+    /// While the app is silent XCTest gives up on a query and reports that. Here
+    /// that is no failure: what follows says whether the app answered, and what
+    /// kept it.
+    @MainActor
+    private func patiently<R>(_ work: () -> R) -> R {
+        let options = XCTExpectedFailure.Options()
+        options.isStrict = false
+        options.issueMatcher = { issue in
+            ["Failed to get matching snapshot", "main thread busy", "Timed out while"]
+                .contains { issue.compactDescription.contains($0) }
+        }
+        return XCTExpectFailure("The app is silent", options: options, failingBlock: work)
+    }
+
+    /// Waits for `element`, which is to exist, until the standstill limit.
+    @MainActor
+    private func answers(_ element: XCUIElement) -> Bool {
+        let end = Date().addingTimeInterval(Self.standstill)
+        return patiently {
+            var found = false
+            repeat { found = element.waitForExistence(timeout: 10) } while !found && Date() < end
+            return found
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    private func assertNotBusy(_ app: XCUIApplication, _ name: String) -> Bool {
+        let measure = app.descendants(matching: .any)["busiest"].firstMatch
+        guard answers(measure) else {
+            XCTFail("\(name): no answer at all")
+            return false
+        }
+        // The watch hands the app its number just after the silence ends.
+        Thread.sleep(forTimeInterval: 1)
+        let used = patiently { (measure.value as? String).flatMap(Double.init) }
+        print("ZRIG-CPU: \(name): \(used.map { "\($0)" } ?? "unread") s")
+        XCTAssertLessThan(
+            used ?? .infinity, Self.busy, "\(name): the main thread's processor time in one silence")
+        return (used ?? .infinity) < Self.busy
     }
 
     @MainActor
@@ -97,7 +148,7 @@ final class LongSessionTests: XCTestCase {
         app.launchArguments = arguments
         let start = Date()
         app.launch()
-        XCTAssertTrue(app.staticTexts["sample-notice"].waitForExistence(timeout: 90))
+        XCTAssertTrue(answers(app.staticTexts["sample-notice"]), "\(arguments): did not open")
         print("ZRIG-SIZE: \(arguments.first ?? ""): open \(Date().timeIntervalSince(start)) s")
         return app
     }

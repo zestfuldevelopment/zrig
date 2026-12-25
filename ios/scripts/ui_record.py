@@ -50,14 +50,18 @@ def pauses(lines):
             continue  # The closing line of log show, and anything not an event.
         if message == "watching":
             launches += 1
-        elif match := re.fullmatch(r"main (silent|answered) pause=(\d+) (?:so_far|after)=([\d.]+)", message):
+        elif match := re.fullmatch(
+            r"main (silent|answered) pause=(\d+) (?:so_far|after)=([\d.]+)(?: cpu=([\d.]+))?", message
+        ):
             length = float(match[3])
             what = "main thread silent" if match[1] == "answered" else "main thread silent, and not heard from again"
+            # The processor time tells a busy main thread from one that waits.
+            used = "" if match[4] is None else f" (processor {float(match[4]):.1f} s)"
             # A later line about the same pause replaces the earlier one.
-            found[process, int(match[2])] = (said - datetime.timedelta(seconds=length), length, what)
+            found[process, int(match[2])] = (said - datetime.timedelta(seconds=length), length, what, used)
         elif match := re.fullmatch(r"app stopped for=([\d.]+)", message):
             length = float(match[1])
-            found[process, "stopped", said] = (said - datetime.timedelta(seconds=length), length, "whole app stopped")
+            found[process, "stopped", said] = (said - datetime.timedelta(seconds=length), length, "whole app stopped", "")
     return launches, sorted(found.values())
 
 
@@ -95,13 +99,13 @@ def report(test_lines, pause_lines):
     if not launches:
         out.append("ZRIG-STALL: no record: no launch of the app is in the simulator's log")
         return out
-    for began, length, what in found:
+    for began, length, what, used in found:
         name = next(
             (name for name, start, _, seconds in reversed(ran)
              if start and start <= began and (seconds is None or began <= start + datetime.timedelta(seconds=seconds))),
             "outside any test")
-        out.append(f"ZRIG-STALL: {name}: {what} for {length:.1f} s, from {began:%H:%M:%S}")
-    longest = max((length for _, length, _ in found), default=0)
+        out.append(f"ZRIG-STALL: {name}: {what} for {length:.1f} s{used}, from {began:%H:%M:%S}")
+    longest = max((length for _, length, _, _ in found), default=0)
     out.append(
         f"ZRIG-STALL: {launches} launches watched, {len(found)} pauses over 2 s"
         + (f", the longest {longest:.1f} s" if found else ""))
