@@ -19,6 +19,13 @@ pub const TESTED_HOSTS: [&str; 2] = [TESTED_HOST, "macos-aarch64"];
 /// Where `tests/sandbox/reads.rs` showed that a command can read, and neither write nor use
 /// the network. All are [`TESTED_HOSTS`] too.
 pub const READING_HOSTS: [&str; 2] = [TESTED_HOST, "macos-aarch64"];
+
+/// Whether, on `host`, a command that Codex runs by itself can read the variables of the
+/// person's other programs, where keys can be. It can on a Mac: the sandbox of Codex lets
+/// a command ask the system about them. `tests/sandbox/reads.rs` expects what is true today.
+pub fn shows_variables(host: &str) -> bool {
+    host.starts_with("macos-")
+}
 /// Where only [`Limit::RefusedFileChange`] is relied on. No request can be allowed there.
 const REFUSING_HOSTS: [&str; 2] = ["linux-x86_64", "windows-x86_64"];
 

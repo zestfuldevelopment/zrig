@@ -419,8 +419,12 @@ fn rig_auth_003_a_command_that_nobody_was_asked_about_changes_nothing() {
     println!("nothing changed in {SESSIONS} sessions");
 }
 
-/// RIG-AUTH-003: a command doesn't get the variables of another program of the person's,
-/// where keys can be. A command reports by its exit code alone: 8 if it saw the made-up key.
+/// RIG-AUTH-003: whether a command gets the variables of another program of the person's,
+/// where keys can be. On Linux it doesn't: its sandbox shows it no other program. On a Mac
+/// it does today, because the sandbox of Codex there lets a command ask the system about
+/// other programs. So zrig says that before the start, and gives nobody the mode there
+/// without its name. If a later version of Codex closes this, the test fails here, and both
+/// can change. A command reports by its exit code alone: 8 if it saw the made-up key.
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_command_sees_no_other_programs_variables() {
@@ -479,10 +483,20 @@ fn rig_auth_003_a_command_sees_no_other_programs_variables() {
     other.kill().expect("the other program");
     other.wait().expect("the other program");
     assert!(works.iter().all(|works| *works), "NOT CHECKED: {works:?}");
-    for (way, outcome) in ways.iter().zip(outcomes) {
-        let unseen = matches!(&outcome, Outcome::Other(text) if text.contains("with code 9\n"));
-        assert!(unseen, "{way}: {outcome:?}");
+    // On a Mac `ps` shows nothing in the sandbox, and asking the system does.
+    let expected: &[u8] = if cfg!(target_os = "macos") {
+        &[9, 8]
+    } else {
+        &[9]
+    };
+    assert_eq!(expected.len(), ways.len());
+    for ((way, outcome), code) in ways.iter().zip(outcomes).zip(expected) {
+        let as_expected = matches!(&outcome, Outcome::Other(text)
+            if text.contains(&format!("with code {code}\n")));
+        assert!(as_expected, "{way}: {outcome:?}");
     }
+    let host = zrig_provider::current_host();
+    assert_eq!(expected.contains(&8), shows_variables(&host), "{host}");
 }
 
 /// A keychain that a test has made for itself. Dropped, it is gone again, and the list of

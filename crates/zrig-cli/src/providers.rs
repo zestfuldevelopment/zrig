@@ -16,7 +16,7 @@ use zrig_provider::{
     ApprovalPosture, Callback, CapabilityRecord, Connection, Exit, LaunchSpec, OpenSession,
     Provider, RunId, SignIn, current_host,
 };
-use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION};
+use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION, shows_variables};
 
 use crate::background;
 use crate::sessions::{Mode, Session};
@@ -91,20 +91,27 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
         "  Your own {provider} rules and hooks can let edits and commands through unasked."
     );
     match mode {
-        // Offered only where all of this was checked, see `new_mode`.
-        Mode::ReadsAndEdits => vec![
-            "  Reading: unasked, also outside the project. Pictures and .env files too.".into(),
-            "  All goes to OpenAI. Kept out: zrig's own files, common places for keys.".into(),
-            "  MCP servers: off, on in edits.".into(),
-            format!(
-                "  Edits: {provider} asks you before each. If it isn't {TESTED_VERSION}, the \
+        // Offered only where all of this was checked, see `can_read`.
+        Mode::ReadsAndEdits => {
+            let mut rows = vec![
+                "  Reading: unasked, also outside the project. Pictures and .env files too.".into(),
+                "  All goes to OpenAI. Kept out: zrig's own files, common places for keys.".into(),
+                "  MCP servers: off, on in edits.".into(),
+                format!(
+                    "  Edits: {provider} asks you before each. If it isn't {TESTED_VERSION}, the \
                  session ends."
-            ),
-            format!(
-                "  Commands: no writing, no network. Project's AGENTS.md: only if {provider} opens it."
-            ),
-            own,
-        ],
+                ),
+                format!(
+                    "  Commands: no writing, no network. Project's AGENTS.md: only if {provider} opens it."
+                ),
+                own,
+            ];
+            if shows_variables(&here) {
+                // After what is kept out.
+                rows.splice(2..2, VARIABLES.map(str::to_owned));
+            }
+            rows
+        }
         Mode::Edits => {
             let mut rows = vec![
                 format!("  Edits: {edits}"),
@@ -127,11 +134,24 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
     }
 }
 
-/// The mode of a new session: that in which the provider reads by itself, if its adapter
-/// can keep what this promises on this system, and in `folder`.
-pub fn new_mode(provider: &str, folder: &Path) -> Mode {
+/// Said where a command that the provider runs by itself can see more than files.
+const VARIABLES: [&str; 2] = [
+    "  A command can read other programs' variables, where keys can be.",
+    "  That goes to OpenAI too.",
+];
+
+/// Whether the provider can read by itself in `folder`: its adapter can keep what this
+/// promises on this system, and there.
+pub fn can_read(provider: &str, folder: &Path) -> bool {
     let can = provider == CODEX && Codex::default().can_run(ApprovalPosture::AskToEdit);
-    if can && !holds_keys(folder) {
+    can && !holds_keys(folder)
+}
+
+/// The mode of a new session: that in which the provider reads by itself, where it can.
+/// Where a command then also sees other programs' variables, only somebody who names that
+/// mode gets it.
+pub fn new_mode(provider: &str, folder: &Path) -> Mode {
+    if can_read(provider, folder) && !shows_variables(&current_host()) {
         Mode::ReadsAndEdits
     } else {
         Mode::Edits
@@ -294,15 +314,21 @@ impl Provider for KeptOut {
 /// which it could not until now.
 pub fn what_changes(provider: &str) -> Vec<String> {
     let provider = name(provider);
-    vec![
+    let mut rows = vec![
         format!("zrig: {provider} can't read text files in this session. A newer way lets it."),
         format!(
             "  New: {provider} reads without asking, also outside the project, .env files too."
         ),
         "  What it reads goes to OpenAI. Your MCP servers are off then, and it can't".into(),
         "  open zrig's own files or common places for keys.".into(),
-        format!("  As before: {provider} asks you before each edit."),
-    ]
+    ];
+    if shows_variables(&current_host()) {
+        rows.extend(VARIABLES.map(str::to_owned));
+    }
+    rows.push(format!(
+        "  As before: {provider} asks you before each edit."
+    ));
+    rows
 }
 
 /// Runs the host of `session` in this process. Its first run starts only with the program
