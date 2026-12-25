@@ -495,7 +495,7 @@ A command also did not get the variables of another program of the person's, whe
 - **A second name.** A private file with a hard link outside these places can be read there (1 run each in 6 set-ups). A command in the sandbox can't create one.
 - **Copies** that the person has made elsewhere, and any other secret on the computer.
 - **What comes later.** Only places that exist when Codex starts are closed.
-- **The Keychain on a Mac.** Not tried.
+- **The Keychain on a Mac.** A command got nothing from a keychain made for the test, asked through the list of keychains and by its file (1 run on GitHub's macOS ARM64, [run](https://github.com/zestfuldevelopment/zrig/actions/runs/51692199408)). Other programs than `security` were not tried.
 - **Other programs on this computer.** A command can't connect to another program's socket, so it doesn't reach the password store or an SSH agent that way. That is Codex's sandbox; zrig doesn't claim that it stops every kind of message to a program on this computer.
 - **What an MCP server can read.** In this mode Codex does not start them. Whatever else starts them on this computer can read these places.
 

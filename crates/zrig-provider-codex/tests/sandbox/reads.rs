@@ -696,11 +696,12 @@ fn rig_auth_003_a_command_reaches_no_other_program() {
     other.kill().expect("the other program");
     other.wait().expect("the other program");
 
-    assert_eq!(
-        outside.lines().collect::<Vec<_>>(),
-        ways,
-        "NOT CHECKED: {ran:?}"
-    );
+    // Each arrives once. The listener takes them up in its own order.
+    let mut arrived: Vec<&str> = outside.lines().collect();
+    let mut sent = ways.to_vec();
+    arrived.sort_unstable();
+    sent.sort_unstable();
+    assert_eq!(arrived, sent, "NOT CHECKED: {ran:?}");
     assert!(seen.requests.is_empty(), "{:?}", seen.requests);
     let script = case.script.lock().expect("script");
     let outcome = &script.outcomes[&(Main, "c1".into())];
