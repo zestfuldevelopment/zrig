@@ -198,18 +198,46 @@ fn a_provider() {
             note(&format!("pid {}", std::process::id()));
             endless();
         }
-        // The command, with a session of its own. `script` gives out the terminal.
+        // The command, with a session of its own. It starts a server, which gives out a
+        // terminal.
         #[cfg(target_os = "linux")]
         "serve a terminal" => {
             rustix::process::setsid().unwrap();
             note(&format!("command {}", std::process::id()));
-            let pane = "echo pane $$ >> \"$ZRIG_TEST_HEARD\"; \
-                        while :; do echo beat >> \"$ZRIG_TEST_HEARD\"; sleep 0.02; done";
-            let mut server = std::process::Command::new("script");
-            server
-                .args(["-qfc", pane, "/dev/null"])
-                .stdin(Stdio::null());
-            server.status().unwrap();
+            let mut server = std::process::Command::new(std::env::current_exe().unwrap());
+            server.args(HELPER).env("ZRIG_TEST_DOES", "hold a terminal");
+            server.stdin(Stdio::null()).status().unwrap();
+        }
+        // The server: it makes a terminal and holds its other end while the pane runs.
+        #[cfg(target_os = "linux")]
+        "hold a terminal" => {
+            use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+            let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+            let terminal = openpt(flags).unwrap();
+            grantpt(&terminal).unwrap();
+            unlockpt(&terminal).unwrap();
+            let name = ptsname(&terminal, Vec::new()).unwrap();
+            let mut pane = std::process::Command::new(std::env::current_exe().unwrap());
+            pane.args(HELPER)
+                .env("ZRIG_TEST_DOES", "work in a terminal");
+            pane.env("ZRIG_TEST_TERMINAL", name.to_str().unwrap());
+            pane.stdin(Stdio::null()).stdout(Stdio::null());
+            pane.stderr(Stdio::null()).status().unwrap();
+        }
+        // The pane: it leads a session that has the terminal, and somebody works in it.
+        #[cfg(target_os = "linux")]
+        "work in a terminal" => {
+            rustix::process::setsid().unwrap();
+            // The first terminal that the leader of a session opens becomes its own.
+            let name = std::env::var_os("ZRIG_TEST_TERMINAL").unwrap();
+            let mut terminal = std::fs::OpenOptions::new();
+            let _terminal = terminal.read(true).write(true).open(name).unwrap();
+            std::fs::File::open("/dev/tty").expect("it has the terminal");
+            note(&format!("pane {}", std::process::id()));
+            loop {
+                note("beat");
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         "go between" => {
             start_beating(true, "beat far away");

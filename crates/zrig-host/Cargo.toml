@@ -46,6 +46,8 @@ zrig-host = { path = ".", features = ["demo"] }
 zrig-provider-fake = { path = "../zrig-provider-fake" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# A terminal for the test of a program that gives one out.
+rustix = { version = "1", features = ["pty"] }
 # To watch every connection that a whole run makes.
 nix = { version = "0.31", features = ["ptrace"] }
 
