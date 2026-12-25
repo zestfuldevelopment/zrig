@@ -35,7 +35,7 @@ cargo build --workspace --locked
 
 The test and lint commands, and what CI runs, are in [docs/ci.md](docs/ci.md). `cargo run --locked -p zrig-cli -- demo` starts a session with a scripted provider and attaches to it (Ctrl-Q leaves; `-- demo stop` ends its host); `zrig attach <session directory>` follows another host on this computer. `zrig --provider codex` starts Codex in the folder it is run in ([terminal.md](docs/design/terminal.md#starting-and-attaching)). The simulator runs with `cargo run --release --locked -p zrig-sim`.
 
-If you change `zrig-provider-codex`, or how zrig starts Codex, also run the tests that need the real Codex, on Linux and Windows and on the last commit of the pull request. CI leaves them out, so nothing else shows when they break. Link the run in the pull request. [docs/ci.md](docs/ci.md#the-codex-workflow) says how to start it. It needs no account.
+If you change `zrig-provider-codex`, how zrig starts Codex, or how zrig starts, marks or ends programs, the tests that need the real Codex have to be green on the last commit of the pull request, on every system that they run on. Marking and ending covers the run's name in the environment, the looks at running programs, the guard and `zrig stop` (in `zrig-host`: `process.rs`, `left.rs` and `tree.rs`). CI leaves these tests out, so nothing else shows when they break. Link the run in the pull request. [docs/ci.md](docs/ci.md#the-codex-workflow) says how to start it. It needs no account.
 
 The reasons for the main design choices are in [docs/decisions](docs/decisions/README.md).
 
