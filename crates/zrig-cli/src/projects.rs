@@ -129,15 +129,30 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         _ => None,
     };
     if let Some(ended) = ended.as_ref().filter(|_| !only_read) {
+        // On macOS with System Integrity Protection on, the host can't see all that a
+        // provider starts, so it can't say that nothing is left (RIG-LIFE-001, RIG-AUTH-003).
+        let left = if cfg!(target_os = "macos") || ended.left() {
+            " Something that it had started may still be running."
+        } else {
+            ""
+        };
         eprintln!(
-            "zrig: {} {}. The host goes on without it. A command that it had started may \
-             still be running. A new start doesn't know this conversation.",
+            "zrig: {} {}. The host goes on without it.{left} A new start doesn't know this \
+             conversation.",
             providers::name(&about.provider),
             ended.how()
         );
         if let Some(said) = ended.said() {
             eprintln!("zrig: The session's last note on it: {}", harmless(said));
         }
+    }
+    // No host goes on that could tell about the run before this one.
+    if let Next::Open(session) | Next::Take(session) = &next
+        && !runs
+        && !only_read
+        && background::may_be_left(&session.directory)
+    {
+        eprintln!("zrig: Something that an earlier run had started may still be running.");
     }
     let (place, rules) = (name(&folder), providers::rules(&about.provider, about.mode));
     let is_anothers = match (&next, &ended) {
@@ -526,7 +541,13 @@ pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
         );
         its_session(folder, &otherwise)?
     };
-    say_stopped(background::stop(&session.directory)?)
+    let stopped = background::stop(&session.directory)?;
+    say_stopped(stopped)?;
+    // Most people who stop a session look here, and not in the session.
+    if stopped && let Some(words) = background::left_behind(&session.directory)? {
+        writeln!(io::stdout(), "zrig: {}", harmless(&words))?;
+    }
+    Ok(())
 }
 
 fn stop_anyway(folder: Option<&Path>) -> String {

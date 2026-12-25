@@ -155,6 +155,21 @@ pub trait Provider {
     /// stream some other way.
     fn launch(&self, open: &OpenSession, callback: Option<&Callback>) -> Option<LaunchSpec>;
 
+    /// Arguments, before all others, that make the provider give this variable to every
+    /// command it runs, also if the person's settings give commands fewer. None are needed
+    /// if it always does. The host finds by it what the provider has left behind. Other
+    /// users of the machine can read it.
+    fn hand_on(&self, _name: &str, _value: &str) -> Vec<OsString> {
+        Vec::new()
+    }
+
+    /// A variable that the provider itself gives to every command of this session, whatever
+    /// the settings say. The host only looks for it: another program can have the same
+    /// session open, so nothing is ended for having it.
+    fn sign(&self, _session: &ProviderSessionId) -> Option<(String, String)> {
+        None
+    }
+
     /// A command that reports the sign-in state, for providers whose connection
     /// does not. It must not start a login.
     fn sign_in_check(&self) -> Option<LaunchSpec> {

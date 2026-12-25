@@ -11,6 +11,7 @@ use zrig_provider::*;
 
 pub const TURN: &str = "works on an early turn";
 pub const OPEN: &str = "opens the session";
+pub const COMMAND: &str = "runs a command";
 
 /// A message at which the adapter panics.
 pub const BUG: &str = "planted bug";
@@ -28,8 +29,8 @@ pub struct Silent {
     pub forgets_the_exit: bool,
     /// Expects a receipt for everything but a message, and says nothing until it comes.
     pub expects_receipts: bool,
-    /// Its program says when it works on a turn and when it opens the session, in the words
-    /// [`TURN`] and [`OPEN`].
+    /// Its program says when it works on a turn, opens the session or runs a command, in
+    /// the words [`TURN`], [`OPEN`] and [`COMMAND`].
     pub tells: bool,
     /// Says that an answer closed its request, as it writes it.
     pub closes_answers: bool,
@@ -117,6 +118,17 @@ impl Connection for Silent {
                 let end = TurnEnd::Completed;
                 out.push(event(Body::TurnStarted { turn: turn() }));
                 out.push(event(Body::TurnEnded { turn: turn(), end }));
+            }
+            if text.contains(COMMAND) {
+                let kind = ItemKind::OtherTool {
+                    name: COMMAND.into(),
+                    input: String::new(),
+                };
+                out.push(event(Body::ItemStarted {
+                    turn: "t".into(),
+                    item: "i1".into(),
+                    kind,
+                }));
             }
             if text.contains(OPEN) {
                 out.push(session_ready());
@@ -285,7 +297,7 @@ impl Bridge for Words {
             }
             Body::RunEnded { exit, .. } => vec![ended(exit.code.map(i64::from))],
             // The run itself looks at them, and nothing here tells a session.
-            Body::TurnStarted { .. } | Body::TurnEnded { .. } => vec![],
+            Body::SessionReady { .. } | Body::TurnStarted { .. } | Body::TurnEnded { .. } => vec![],
             body => panic!("{body:?}"),
         }
     }

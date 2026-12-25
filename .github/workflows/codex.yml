@@ -127,6 +127,8 @@ jobs:
               echo 'windows.sandbox = "unelevated"'
             else
               sw_vers
+              # What zrig can see of other programs depends on it (ZRIG-118).
+              csrutil status
             fi
             echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
@@ -157,7 +159,9 @@ jobs:
       - name: Work with Codex through zrig
         run: |
           cargo test --locked -p zrig-cli --test codex -- --ignored --show-output 2>&1 | tee "$RUNNER_TEMP/zrig.log"
-          grep -Eq '^test result: ok\. 3 passed' "$RUNNER_TEMP/zrig.log"
+          # Three of them are only for Unix.
+          if [ "$RUNNER_OS" = Windows ]; then count=3; else count=6; fi
+          grep -Eq "^test result: ok\. $count passed" "$RUNNER_TEMP/zrig.log"
 
       # Does not depend on the sandbox, so it runs whatever happened above.
       - name: Check the message format

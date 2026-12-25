@@ -11,7 +11,8 @@ pub use connection::REVIEW_EVENTS;
 
 use std::ffi::OsString;
 use zrig_provider::{
-    Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider, RunId, current_host,
+    Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider, ProviderSessionId,
+    RunId, current_host,
 };
 
 #[derive(Clone, Debug)]
@@ -88,6 +89,18 @@ impl Provider for Codex {
         })
     }
 
+    /// `inherit` and `exclude` in the person's `shell_environment_policy` come before `set`.
+    /// Only `include_only` comes after it. Observed with 0.179.0.
+    fn hand_on(&self, name: &str, value: &str) -> Vec<OsString> {
+        let set = format!("shell_environment_policy.set.{name}={value}");
+        vec!["-c".into(), set.into()]
+    }
+
+    /// Codex adds it after all of its filters.
+    fn sign(&self, session: &ProviderSessionId) -> Option<(String, String)> {
+        Some(("CODEX_THREAD_ID".into(), session.to_string()))
+    }
+
     fn connect(&self, run: RunId, open: &OpenSession) -> Box<dyn Connection> {
         Box::new(connection::CodexConnection::new(
             run,
@@ -95,5 +108,19 @@ impl Provider for Codex {
             capabilities::record(),
             self.host.clone(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RIG-LIFE-001: the host finds by them what Codex has left behind.
+    #[test]
+    fn every_command_gets_the_name_of_the_run_and_the_sign_of_the_session() {
+        let handed = Codex::default().hand_on("NAME", "run-1");
+        assert_eq!(handed, ["-c", "shell_environment_policy.set.NAME=run-1"]);
+        let sign = Codex::default().sign(&"thread".into());
+        assert_eq!(sign, Some(("CODEX_THREAD_ID".into(), "thread".into())));
     }
 }
