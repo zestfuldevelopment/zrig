@@ -3829,7 +3829,8 @@ fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
     let mut session = session.map(|it| it.unwrap().path());
     let session = session.find(|it| it.is_dir()).unwrap();
     let note = session.with_added_extension("unconfirmed");
-    fs::write(&note, "").unwrap();
+    // Of an earlier run than the last, so that the host that shows the session leaves it.
+    fs::write(&note, "earlier\n").unwrap();
     let said = zrig(&folder, &["--plain"]);
     let earlier = "Something that an earlier run had started may still be running.";
     assert!(said.err.contains(earlier), "{}", said.err);
