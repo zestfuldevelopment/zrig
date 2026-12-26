@@ -2,7 +2,7 @@
 
 [Requirements](requirements.md) · [Architecture](architecture.md) · [Milestones](milestones.md)
 
-**61 checks planned for 56 requirements. 22 have passed, all in ZH-M0, at revision `506c39c`; the other 39 are Pending.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
+**61 checks planned for 56 requirements. 23 have passed, all in ZH-M0: 22 of them at revision `506c39c`, and RIG-PRV-001 at the revisions its row names. The other 38 are Pending.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
 
 When recording a result, link the exact implementation revision, component or symbol, test name, environment, input fixture, expected and observed outcome, date and reviewer. Use Passed, Failed, Blocked or Unsupported. Preserve earlier evidence and rerun after relevant changes. Keep sensitive payloads out of reports.
 
