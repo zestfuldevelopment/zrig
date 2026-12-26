@@ -7,10 +7,12 @@ struct ItemRow: View {
     let state: ToolState
     /// Whether this is how things stand. If not, nothing is said to be going on.
     let current: Bool
+    /// Whether a tool's card is unfolded.
+    @Binding var unfolded: Bool
 
     var body: some View {
         if item.kind == .tool {
-            ToolCard(item: item, state: state, current: current)
+            ToolCard(item: item, state: state, current: current, unfolded: $unfolded)
         } else {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: speaker)
@@ -91,9 +93,10 @@ struct ToolCard: View {
     let item: Item
     let state: ToolState
     let current: Bool
+    @Binding var unfolded: Bool
 
     var body: some View {
-        DisclosureGroup {
+        DisclosureGroup(isExpanded: $unfolded) {
             VStack(alignment: .leading, spacing: 8) {
                 switch item.operation {
                 case .command(_, let directory):

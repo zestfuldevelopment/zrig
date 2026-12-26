@@ -125,6 +125,14 @@ release build has no way to reach a host.
   transcript shows can never be whole on it, so it counts once every part of it
   has been on screen, until the request, the option or the line's height
   changes. Until then the button says to scroll.
+- The transcript holds the newest 50 entries, and says how many are not shown.
+  "Show earlier" adds 50 and keeps the place; a row holds at most 150, and "Show
+  later" leads back. An open request, what it is about, and a tool that may still
+  be running are shown however old they are, and one that was answered or
+  unfolded there stays. While somebody has gone back or has a card unfolded, new
+  entries take nothing away. The list is a plain one: a lazy
+  list stopped answering for minutes over a long command, and for 47 seconds in
+  one run over a long history (ZRIG-125).
 - Dragging the transcript down puts the keyboard away. What was typed stays. With
   the phone on its side there can be no transcript left to drag, so a button
   beside Send does it too.
@@ -195,9 +203,11 @@ does not replace running the app and its UI tests on one.
 (`sim-replay.sh`, RIG-REN-001): the test that `check.sh` runs on the Mac itself,
 and once with a checkpoint changed, which has to fail.
 
-CI's single entry point is `ios/ci.sh`, which runs both and then
-`ios/scripts/release-check.sh`: a release build holds none of the hooks the UI
-tests use.
+CI runs `ios/ci.sh`, which runs both and then `ios/scripts/release-check.sh`: a
+release build holds none of the hooks the UI tests use. The UI tests of long
+sessions take minutes, so CI leaves them out of that step and runs them in the
+next one of the same job. The job requires that the two together account for
+every UI test in the source.
 
 A loaded CI simulator sometimes loses a synthesized tap: nothing gets the focus,
 or the button's action does not run. The sample tests tap again, twice at most,

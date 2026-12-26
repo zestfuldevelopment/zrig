@@ -1368,7 +1368,7 @@ fn no_provider_starts_without_a_yes_because_a_host_was_just_there() {
         let host = in_the_place_of_a_host(&home, false, false);
         std::thread::scope(|scope| {
             let opens = scope.spawn(|| home.run(&folder, arguments));
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            until_it_has_surely_looked();
             assert!(!opens.is_finished());
             drop(host);
             let words = ["has ended in the meantime", "pressed Enter"];
@@ -1632,8 +1632,11 @@ fn another_program_can_be_named_while_the_host_is_stopping() {
     std::thread::scope(|scope| {
         let another = ["--program", env!("CARGO_BIN_EXE_zrig")];
         let (home, folder) = (&home, &folder);
+        let before = having_said(home, "still waiting for the host to end");
         let opens = scope.spawn(move || home.zrig(folder, &another));
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        until("it waits for the end", || {
+            having_said(home, "still waiting for the host to end") > before
+        });
         assert!(!opens.is_finished());
         drop(host);
         let said = opens.join().unwrap();
@@ -1711,6 +1714,21 @@ fn with_a_session(name: &str, then: Then) -> (Home, PathBuf) {
     (home, folder)
 }
 
+/// For a `zrig` that waits for a starting host, which shows nowhere. Under a tracer, as in a
+/// build whose programs are recorded, its way there takes many times as long.
+fn until_it_has_surely_looked() {
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mut tracer = status
+        .lines()
+        .filter_map(|it| it.strip_prefix("TracerPid:"));
+    let is_traced = tracer.any(|it| it.trim() != "0");
+    std::thread::sleep(std::time::Duration::from_millis(if is_traced {
+        5000
+    } else {
+        500
+    }));
+}
+
 fn a_moment() {
     std::thread::sleep(std::time::Duration::from_millis(300));
 }
@@ -1726,11 +1744,15 @@ fn until(what: &str, mut is_so: impl FnMut() -> bool) {
 /// In how many commands `zrig` has named the folder. After that it knows of every stop
 /// that was there before.
 fn named(home: &Home) -> usize {
+    // With `--yes`, which is how these commands run, that is the first thing it says.
+    having_said(home, "zrig: the folder is ")
+}
+
+/// How many of the commands that have run here have said this.
+fn having_said(home: &Home, words: &str) -> usize {
     let files = fs::read_dir(&home.0).unwrap().map(|it| it.unwrap().path());
     let said = files.filter_map(|file| fs::read_to_string(file).ok());
-    // With `--yes`, which is how these commands run, that is the first thing it says.
-    said.filter(|it| it.contains("zrig: the folder is "))
-        .count()
+    said.filter(|it| it.contains(words)).count()
 }
 
 /// How often somebody has said stop to the only session.
@@ -3477,9 +3499,13 @@ fn after_a_host_of_another_zrig_the_rules_are_said() {
 
     let host = in_the_place_of_a_host(&home, false, false);
     std::thread::scope(|scope| {
-        let before = named(&home);
+        // Not at its first words: the host has to be there still when it looks for one.
+        let has_looked = || having_said(&home, "is from another version of zrig");
+        let before = has_looked();
         let opens = scope.spawn(|| home.zrig(&folder, &[]));
-        until("it waits", || named(&home) > before);
+        until("it has looked", || has_looked() > before);
+        // It says that before it asks the host for anything, which shows nowhere.
+        a_moment();
         drop(host);
         let said = opens.join().unwrap();
         assert!(said.good, "{}", said.err);

@@ -33,7 +33,7 @@ class Report(unittest.TestCase):
             said("10:00:01", "watching"),
             said("10:00:30", "main silent pause=1 so_far=2.0"),
             said("10:00:35", "main silent pause=1 so_far=7.0"),
-            said("10:00:52", "main answered pause=1 after=24.0"),
+            said("10:00:52", "main answered pause=1 after=24.0 cpu=21.5"),
             said("10:02:01", "watching", process=8),
             said("10:02:09", "app stopped for=4.0", process=8),
             # The test ended, or the log did, before this one was over.
@@ -43,7 +43,7 @@ class Report(unittest.TestCase):
         self.assertEqual(ui_record.report(TESTS, record), [
             "ZRIG-TIME: testTyping passed after 100 s",
             "ZRIG-TIME: testEnding did not end",
-            "ZRIG-STALL: testTyping: main thread silent for 24.0 s, from 10:00:28",
+            "ZRIG-STALL: testTyping: main thread silent for 24.0 s (processor 21.5 s), from 10:00:28",
             "ZRIG-STALL: testEnding: whole app stopped for 4.0 s, from 10:02:05",
             "ZRIG-STALL: testEnding: main thread silent, and not heard from again for 2.0 s, from 10:02:18",
             "ZRIG-STALL: 2 launches watched, 3 pauses over 2 s, the longest 24.0 s",
