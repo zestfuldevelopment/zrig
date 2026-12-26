@@ -132,6 +132,7 @@ async fn rig_plat_002_a_provider_receives_exactly_what_its_adapter_said() {
                 trusted_workspace: false,
             },
             label: "Test provider".into(),
+            directory: None,
             limits: run::Limits::default(),
         };
         let hosted = Hosted::start(host, &directory, false, setup).await.unwrap();

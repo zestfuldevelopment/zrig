@@ -324,7 +324,9 @@ fn rig_ses_003_every_folder_has_its_own_session_and_returns_to_it() {
     let kept = home.kept();
     assert_eq!(kept.len(), 2);
     let sep = std::path::MAIN_SEPARATOR;
-    let line = |state: &str, name: &str| format!("{state}  codex     ~{sep}{name}{sep}app");
+    let line = |state: &str, name: &str| {
+        format!("{state}  codex     ~{sep}{name}{sep}app   (session 1, just now)")
+    };
     assert_eq!(
         home.list(),
         [line("running", "one"), line("running", "two")]
@@ -379,6 +381,34 @@ fn a_phone_is_let_in_only_when_somebody_asks_for_it() {
     home.zrig(&folder, &["stop"]).says("stopped");
     assert!(home.zrig(&folder, &[]).good);
     assert!(!file.exists());
+}
+
+/// RIG-SES-003: every run names its folder, so that views can tell two sessions apart.
+#[test]
+fn rig_ses_003_every_run_names_its_folder_as_the_list_does() {
+    let home = Home::new("log");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let renamed = home.0.join("größer app");
+    fs::rename(&folder, &renamed).unwrap();
+    home.zrig(&renamed, &["move", "../app"]).says("goes on in");
+    assert!(home.zrig(&renamed, &[]).good);
+    home.zrig(&renamed, &["stop"]).says("stopped");
+
+    let mut log = String::new();
+    for file in fs::read_dir(&home.kept()[0]).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if name.starts_with("log-") || name.starts_with("snapshot-") {
+            log += &String::from_utf8_lossy(&fs::read(&path).unwrap());
+        }
+    }
+    let slash = if cfg!(windows) { "\\\\" } else { "/" };
+    for name in ["app", "größer app"] {
+        let said = format!("\"directory\":\"~{slash}{name}\"");
+        assert!(log.contains(&said), "{said}: {log}");
+    }
 }
 
 #[test]
@@ -567,6 +597,16 @@ fn a_no_changes_nothing() {
     let before = fs::read(&file).unwrap();
     refuse(&["--program", env!("CARGO_BIN_EXE_zrig")]);
     assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+/// A folder in the home folder, as `zrig` names it.
+fn in_home(name: &str) -> String {
+    format!("~{}{name}", std::path::MAIN_SEPARATOR)
+}
+
+/// What `zrig` says of a host that may belong to the folder `app`.
+fn could_be_app() -> String {
+    format!("It could be {}", in_home("app"))
 }
 
 /// Whether the mode in which Codex reads by itself can be had here. The tests of the adapter
@@ -958,6 +998,53 @@ fn a_session_can_go_back_to_the_older_mode() {
     assert_eq!(home.mode(), "reads_and_edits");
 }
 
+/// RIG-AUTH-003: a session that `zrig new` makes has its own mode, and the rows before the
+/// start are about that one. The older session keeps the one that it had.
+#[test]
+fn another_session_in_a_folder_has_a_mode_of_its_own() {
+    let home = Home::new("newmode");
+    let folder = home.folder("app");
+    let program = program();
+    home.start(&folder, &["--mode", "edits"]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let first = home.kept().remove(0);
+    let before = fs::read(first.join("session.json")).unwrap();
+    let mode_of = |session: &Path| {
+        let about = fs::read(session.join("session.json")).unwrap();
+        let about: serde_json::Value = serde_json::from_slice(&about).unwrap();
+        about["mode"].as_str().unwrap().to_owned()
+    };
+    let new = ["new", "--provider", "codex", "--program", &program, "--yes"];
+    home.run(&folder, &[&new[..], &["--mode", "sandbox"]].concat())
+        .refused(&["no mode \"sandbox\""]);
+    let mut known = vec![first.clone()];
+    let mut cases = vec![
+        // In a script nobody reads what `zrig` says first.
+        (&[][..], "edits", asks_first(), reads_by_default()),
+        (&["--mode", "edits"], "edits", asks_first(), false),
+    ];
+    if reads_here() {
+        let named = "reads_and_edits";
+        cases.push((
+            &["--mode", "reads_and_edits"],
+            named,
+            reads().join("\n"),
+            false,
+        ));
+    }
+    for (named, mode, rows, how) in cases {
+        let said = home.run(&folder, &[&new[..], named].concat());
+        assert!(said.good && said.err.contains(&rows), "{}", said.err);
+        assert_eq!(said.err.contains(NOT_BY_YES), how, "{}", said.err);
+        let mut all = home.kept();
+        all.retain(|it| !known.contains(it));
+        assert_eq!(mode_of(&all[0]), mode);
+        known.append(&mut all);
+        home.zrig(&folder, &["stop"]).says("stopped");
+    }
+    assert_eq!(fs::read(first.join("session.json")).unwrap(), before);
+}
+
 /// RIG-AUTH-003, RIG-CFG-002: a mode is named because of what it allows, so another one
 /// never takes its place.
 #[test]
@@ -1204,7 +1291,7 @@ fn a_host_that_nobody_can_tell_about_hides_no_other() {
     assert!(list.good, "{}", list.err);
     let list: Vec<&str> = list.out.lines().collect();
     assert!(
-        list[0].starts_with("unclear") && list[0].ends_with("a"),
+        list[0].starts_with("unclear") && list[0].contains("a   (session 1"),
         "{list:?}"
     );
     assert!(list[1].starts_with("running"), "{list:?}");
@@ -1214,7 +1301,10 @@ fn a_host_that_nobody_can_tell_about_hides_no_other() {
 
 /// In the place of a host: it holds the directory and says this about itself.
 fn in_the_place_of_a_host(home: &Home, ready: bool, stop: bool) -> fs::File {
-    let directory = &home.kept()[0];
+    in_the_place_of_a_host_of(&home.kept()[0], ready, stop)
+}
+
+fn in_the_place_of_a_host_of(directory: &Path, ready: bool, stop: bool) -> fs::File {
     let alive = directory.with_added_extension("alive");
     let alive = fs::File::options().write(true).open(alive).unwrap();
     // Not `try_lock`: a program that another test starts has a copy for a moment.
@@ -2051,7 +2141,8 @@ fn a_replaced_folder_takes_the_session_with_move_only_after_a_yes() {
     terminal.until("Type yes to do so");
     terminal.keys("yes\r");
     terminal.until("goes on in");
-    assert!(home.list()[0].ends_with("renamed"), "{:?}", home.list());
+    let list = home.list();
+    assert!(list[0].contains("renamed   (session 1"), "{list:?}");
 }
 
 /// RIG-SES-002: a session whose host has ended does not go on.
@@ -2121,7 +2212,10 @@ fn rig_cfg_002_a_session_of_another_version_is_refused_and_left_alone() {
     let newer = content.replace("\"format\":1", "\"format\":2");
     assert_ne!(newer, content);
     fs::write(&file, &newer).unwrap();
-    for arguments in [&[][..], &["--provider", "codex", "--program", &program()]] {
+    let program = program();
+    let arguments = ["--provider", "codex", "--program", &program];
+    let new = ["new", "--provider", "codex", "--program", &program, "--yes"];
+    for arguments in [&[][..], &arguments, &new, &["stop"]] {
         home.zrig(&folder, arguments).refused(&["format 2"]);
     }
     let shown = home.list();
@@ -2129,13 +2223,16 @@ fn rig_cfg_002_a_session_of_another_version_is_refused_and_left_alone() {
     assert!(shown[0].starts_with("unreadable"), "{shown:?}");
     assert!(shown[0].contains(file.to_str().unwrap()), "{shown:?}");
 
-    // A person can say that another folder has nothing to do with it.
+    // It says which folder it is for, so nobody is asked elsewhere.
+    home.start(&home.folder("asked"), &[]);
+    assert_eq!(home.kept().len(), 2);
+
+    // Another one does not. A person can say that a folder has nothing to do with it.
+    fs::write(&file, "").unwrap();
     let other = home.folder("other");
-    let program = program();
-    let arguments = ["--provider", "codex", "--program", &program];
     home.zrig(&other, &arguments)
         .refused(&["session.json", "at a terminal"]);
-    assert_eq!(home.kept().len(), 1);
+    assert_eq!(home.kept().len(), 2);
     let mut terminal = home.terminal(&other, &arguments);
     terminal.until("Type yes to do so");
     terminal.keys("yes\r");
@@ -2145,15 +2242,791 @@ fn rig_cfg_002_a_session_of_another_version_is_refused_and_left_alone() {
     terminal.keys(CTRL_Q);
     terminal.until("the session goes on");
     terminal.wait();
-    assert_eq!(home.kept().len(), 2);
+    assert_eq!(home.kept().len(), 3);
     // Once, and only for that folder.
     assert!(home.zrig(&other, &[]).good);
     home.zrig(&home.folder("third"), &arguments)
         .refused(&["at a terminal"]);
-    assert_eq!(home.kept().len(), 2);
-    assert_eq!(fs::read_to_string(&file).unwrap(), newer);
+    assert_eq!(home.kept().len(), 3);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "");
     // So that it can be stopped at the end.
     fs::write(&file, content).unwrap();
+}
+
+/// A folder whose first session has ended and whose second one runs, and their files.
+fn two_sessions(home: &Home, folder: &Path) -> [PathBuf; 2] {
+    home.start(folder, &[]);
+    let first = home.kept()[0].clone();
+    home.zrig(folder, &["stop"]).says("stopped");
+    let said = home.zrig(folder, &another(&program()));
+    assert!(said.good, "{}", said.err);
+    let second = home.kept().into_iter().find(|it| *it != first).unwrap();
+    [first, second].map(|session| session.join("session.json"))
+}
+
+fn another(program: &str) -> [&str; 6] {
+    ["new", "--provider", "codex", "--program", program, "--yes"]
+}
+
+/// RIG-SES-001, RIG-CFG-002: whichever session of the folder can't be read, a person can end
+/// the host that runs there. The file is named and stays as it is.
+#[test]
+fn a_host_can_be_stopped_although_a_session_cannot_be_read() {
+    let home = Home::new("deaf");
+    let folder = home.folder("app");
+    let files = two_sessions(&home, &folder);
+    for file in &files {
+        let content = fs::read_to_string(file).unwrap();
+        let newer = content.replace("\"format\":1", "\"format\":2");
+        assert_ne!(newer, content);
+        fs::write(file, &newer).unwrap();
+        // It is still not known which one is current, so nothing starts.
+        home.zrig(&folder, &[]).refused(&["format 2"]);
+        home.zrig(&folder, &another(&program()))
+            .refused(&["format 2"]);
+        let said = home.zrig(&folder, &["stop"]);
+        assert!(said.good && said.out.contains("stopped"), "{}", said.err);
+        assert!(said.err.contains(file.to_str().unwrap()), "{}", said.err);
+        assert_eq!(fs::read_to_string(file).unwrap(), newer);
+        fs::write(file, content).unwrap();
+        assert!(home.list().iter().all(|it| it.starts_with("stopped")));
+        assert!(home.zrig(&folder, &["--program", &program()]).good);
+    }
+    home.zrig(&folder, &["stop"]).says("stopped");
+}
+
+/// RIG-SES-003: nor does that end the host of a folder that another one has replaced.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_session_of_a_replaced_folder_is_stopped_only_with_yes() {
+    let home = Home::new("deaf2");
+    let (folder, renamed) = (home.folder("app"), home.0.join("renamed"));
+    home.start(&folder, &[]);
+    let file = home.kept()[0].join("session.json");
+    let content = fs::read_to_string(&file).unwrap();
+    fs::rename(&folder, &renamed).unwrap();
+    let folder = home.folder("app");
+    fs::write(&file, content.replace("\"format\":1", "\"format\":2")).unwrap();
+    let runs = || background_runs(&home, &file, &content);
+    home.zrig(&folder, &["stop"]).refused(&["zrig stop --yes"]);
+    assert!(runs());
+    // Its own folder is still the same one, under another name.
+    home.zrig(&renamed, &["stop"]).says("stopped");
+    assert!(!runs());
+    fs::write(&file, content).unwrap();
+}
+
+/// What `zrig list` says about the session once its file can be read.
+#[cfg(unix)]
+fn background_runs(home: &Home, file: &Path, readable: &str) -> bool {
+    let was = fs::read(file).unwrap();
+    fs::write(file, readable).unwrap();
+    let list = home.list();
+    fs::write(file, was).unwrap();
+    list[0].starts_with("running")
+}
+
+/// RIG-SES-001, RIG-CFG-002: a file that doesn't even name its folder could be that of the
+/// current session. So zrig names it before it goes on with an older one, and asks before
+/// it makes another one.
+#[test]
+fn an_older_session_does_not_silently_become_the_current_one() {
+    let home = Home::new("older");
+    let folder = home.folder("app");
+    let program = program();
+    let [_, file] = two_sessions(&home, &folder);
+    let content = fs::read_to_string(&file).unwrap();
+    let named = file.to_str().unwrap();
+    fs::write(&file, "").unwrap();
+
+    // Its host still runs: a second provider must not start next to it.
+    home.zrig(&folder, &[])
+        .refused(&[named, &could_be_app(), "zrig stop \""]);
+    let terminal = home.terminal(&folder, &["--yes"]);
+    let shown = terminal.until("zrig stop");
+    assert!(!shown.contains("Type yes"), "{shown}");
+    // In a script a stop can't end it, and says so.
+    let said = home.zrig(&folder, &["stop"]);
+    assert!(
+        said.out.contains("no other host is running"),
+        "{}",
+        said.out
+    );
+    assert!(said.err.contains(named), "{}", said.err);
+    let terminal = home.terminal(&folder, &["stop"]);
+    terminal.until("Type yes to do so");
+    terminal.keys("yes\r");
+    terminal.until("zrig: stopped");
+
+    // Nobody can make a third one by accident.
+    home.zrig(&folder, &another(&program))
+        .refused(&[named, "at a terminal"]);
+    assert_eq!(home.kept().len(), 2);
+    let said = home.zrig(&folder, &[]);
+    assert!(said.good && said.err.contains(named), "{}", said.err);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    home.zrig(&folder, &["stop"]).says("stopped");
+    fs::write(&file, content).unwrap();
+}
+
+/// RIG-SES-001, RIG-SES-003: a file that can be read again makes its session the current one
+/// again. The host of the older one, which was started meanwhile, must not stay unseen.
+#[test]
+fn a_repaired_file_leads_to_no_second_host() {
+    let home = Home::new("repair");
+    let folder = home.folder("app");
+    let [_, file] = two_sessions(&home, &folder);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let content = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "").unwrap();
+    assert!(home.zrig(&folder, &["--program", &program()]).good);
+    fs::write(&file, content).unwrap();
+
+    let running = || {
+        home.list()
+            .iter()
+            .filter(|it| it.starts_with("running"))
+            .count()
+    };
+    let program = program();
+    for arguments in [&[][..], &another(&program)] {
+        home.zrig(&folder, arguments).refused(&[
+            "still runs for this folder",
+            "session 1",
+            "`zrig stop`",
+        ]);
+        assert_eq!(running(), 1);
+    }
+    home.zrig(&folder, &["stop"]).says("stopped");
+    assert_eq!(running(), 0);
+    let said = home.zrig(&folder, &["--program", &program]);
+    assert!(said.good, "{}", said.err);
+    assert_eq!(running(), 1);
+}
+
+/// RIG-SES-001: whichever one comes first, a stop that fails for one session still reaches
+/// the host of the other, and it is not said that all went well.
+#[test]
+fn a_stop_that_fails_for_one_session_still_reaches_the_other() {
+    let home = Home::new("halfway");
+    let folder = home.folder("app");
+    let files = two_sessions(&home, &folder);
+    let [first, second] = files.clone().map(|file| {
+        let session = file.parent().unwrap().to_owned();
+        (session.with_added_extension("host"), file)
+    });
+    let stop_without = |host: &Path, other: &str| {
+        let kept = host.with_added_extension("kept");
+        fs::rename(host, &kept).unwrap();
+        // Nothing can be said there.
+        fs::create_dir(host).unwrap();
+        let said = home.zrig(&folder, &["stop"]);
+        assert!(!said.good && !said.out.contains("stopped"), "{}", said.out);
+        let list = home.list();
+        let its = list.iter().find(|it| it.contains(other)).unwrap();
+        assert!(its.starts_with("stopped"), "{list:?}");
+        fs::remove_dir(host).unwrap();
+        fs::rename(kept, host).unwrap();
+    };
+    stop_without(&first.0, "session 2");
+
+    // Now the older one runs.
+    let content = fs::read_to_string(&second.1).unwrap();
+    fs::write(&second.1, "").unwrap();
+    assert!(home.zrig(&folder, &["--program", &program()]).good);
+    fs::write(&second.1, content).unwrap();
+    stop_without(&second.0, "session 1");
+}
+
+/// RIG-SES-003: the same if the older session was for another folder with this name.
+#[cfg(unix)]
+#[test]
+fn a_replaced_folder_leads_to_no_second_host() {
+    let home = Home::new("repair2");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    let old = home.kept()[0].clone();
+    home.zrig(&folder, &["stop"]).says("stopped");
+    fs::rename(&folder, home.0.join("before")).unwrap();
+    let folder = home.folder("app");
+    let program = program();
+    let terminal = home.terminal(&folder, &another(&program));
+    terminal.until("Type yes to do so");
+    terminal.keys("yes\r");
+    terminal.until("The provider exited");
+    terminal.keys(CTRL_Q);
+    terminal.until("the session goes on");
+    let new = home.kept().into_iter().find(|it| *it != old).unwrap();
+    let file = new.join("session.json");
+    let content = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "").unwrap();
+    let named = file.to_str().unwrap();
+    home.zrig(&folder, &[])
+        .refused(&[named, "can't tell which folder", "zrig stop \""]);
+    let terminal = home.terminal(&folder, &["--yes"]);
+    let shown = terminal.until("zrig stop");
+    assert!(!shown.contains("Type yes"), "{shown}");
+    fs::write(&file, content).unwrap();
+    home.zrig(&folder, &["stop"]).says("stopped");
+}
+
+/// RIG-SES-003: a folder that was renamed while its host runs is still the same one.
+#[cfg(unix)]
+#[test]
+fn a_folder_renamed_while_its_host_runs_gets_no_second_one() {
+    let home = Home::new("renamed");
+    let (folder, renamed) = (home.folder("app"), home.0.join("renamed"));
+    home.start(&folder, &[]);
+    fs::rename(&folder, &renamed).unwrap();
+    let program = program();
+    let start = ["--provider", "codex", "--program", &program];
+    home.zrig(&renamed, &start)
+        .refused(&["still runs for this folder", "`zrig stop`"]);
+    assert_eq!(home.kept().len(), 1);
+    home.zrig(&renamed, &["stop"]).says("stopped");
+    assert!(home.zrig(&renamed, &start).good);
+}
+
+/// RIG-SES-003, RIG-CFG-002: and so it is if the session can't be read any more, as long as
+/// its file says which folder it was for, with its host and without.
+#[cfg(unix)]
+#[test]
+fn a_renamed_folder_whose_session_cannot_be_read_gets_no_second_one() {
+    let home = Home::new("renamed2");
+    let (folder, renamed) = (home.folder("app"), home.0.join("renamed"));
+    home.start(&folder, &[]);
+    let file = home.kept()[0].join("session.json");
+    let content = fs::read_to_string(&file).unwrap();
+    fs::write(&file, content.replace("\"format\":1", "\"format\":2")).unwrap();
+    fs::rename(&folder, &renamed).unwrap();
+    let program = program();
+    let start = ["--provider", "codex", "--program", &program];
+    for runs in [true, false] {
+        let said = if runs {
+            &[
+                "format 2",
+                "a host still runs for this folder",
+                "`zrig stop`",
+            ][..]
+        } else {
+            &["format 2"]
+        };
+        home.zrig(&renamed, &[]).refused(said);
+        home.zrig(&renamed, &start).refused(said);
+        home.zrig(&renamed, &another(&program)).refused(said);
+        assert_eq!(home.kept().len(), 1);
+        if runs {
+            home.zrig(&renamed, &["stop"]).says("stopped");
+        }
+    }
+    fs::write(&file, content).unwrap();
+}
+
+/// RIG-SES-001, RIG-SES-003: an earlier zrig could give each name of a folder a session of
+/// its own. A host of the other one is not missed because its file can't be read.
+#[cfg(unix)]
+#[test]
+fn a_host_under_the_folders_old_name_is_found_although_its_file_cannot_be_read() {
+    let home = Home::new("oldname");
+    let folder = home.folder("app");
+    let [first, second] = two_sessions(&home, &folder);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let newer = fs::read_to_string(&second).unwrap();
+    fs::write(&second, "").unwrap();
+    assert!(home.zrig(&folder, &["--program", &program()]).good);
+    fs::write(&second, newer).unwrap();
+    let content = fs::read_to_string(&first).unwrap();
+    let elsewhere = content
+        .replace("\"format\":1", "\"format\":2")
+        .replace("/app\"", "/before\"");
+    fs::write(&first, elsewhere).unwrap();
+
+    home.zrig(&folder, &[]).refused(&[
+        "a host still runs for this folder",
+        "can't be read",
+        "`zrig stop`",
+    ]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    assert!(home.zrig(&folder, &["--program", &program()]).good);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    fs::write(&first, content).unwrap();
+}
+
+/// RIG-SES-001: a file that names no folder can have a host in any one. No way in starts a
+/// second provider next to it, and no yes counts.
+#[test]
+fn no_way_in_starts_a_provider_next_to_a_host_that_may_be_of_the_folder() {
+    let home = Home::new("unsaid");
+    let folder = home.folder("app");
+    let program = program();
+    let start = ["--provider", "codex", "--program", &program];
+    let away = home.folder("away");
+    home.start(&away, &[]);
+    home.zrig(&away, &["stop"]).says("stopped");
+    let moved = home.0.join("moved");
+    fs::rename(&away, &moved).unwrap();
+    let before = home.kept()[0].clone();
+    let [_, file] = {
+        home.start(&folder, &[]);
+        let first = home.kept().into_iter().find(|it| *it != before).unwrap();
+        home.zrig(&folder, &["stop"]).says("stopped");
+        let said = home.zrig(&folder, &another(&program));
+        assert!(said.good, "{}", said.err);
+        let second = home
+            .kept()
+            .into_iter()
+            .find(|it| *it != first && *it != before);
+        [first, second.unwrap()].map(|session| session.join("session.json"))
+    };
+    let busy = home.folder("busy");
+    home.start(&busy, &[]);
+    let content = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "").unwrap();
+    let named = file.to_str().unwrap();
+    let other = home.folder("other");
+
+    let ways: [(&Path, Vec<&str>); 5] = [
+        (&folder, vec![]),
+        (&folder, another(&program).to_vec()),
+        (&folder, start.to_vec()),
+        (&other, start.to_vec()),
+        (&moved, vec!["move", away.to_str().unwrap()]),
+    ];
+    let only_this = format!("zrig stop \"{}\"", file.parent().unwrap().display());
+    for (folder, arguments) in &ways {
+        home.zrig(folder, arguments)
+            .refused(&[named, "can't tell which folder", &only_this]);
+        if arguments.first() != Some(&"move") {
+            let arguments = [&["--yes"], &arguments[..]].concat();
+            let arguments = match arguments.as_slice() {
+                [_, "new", rest @ ..] => [&["new"], rest].concat(),
+                _ => arguments,
+            };
+            let terminal = home.terminal(folder, &arguments);
+            let shown = terminal.until("zrig stop");
+            assert!(!shown.contains("Type yes"), "{shown}");
+        }
+    }
+    assert_eq!(home.kept().len(), 4);
+
+    // The command ends that host from any folder, and not the one of that folder.
+    let kept = file.parent().unwrap().to_str().unwrap().to_owned();
+    home.zrig(&busy, &["stop", &kept])
+        .refused(&["nobody can tell for which folder", "at a terminal"]);
+    let terminal = home.terminal(&busy, &["stop", &kept]);
+    let shown = terminal.until("Type yes to do so");
+    assert!(
+        shown.contains("nobody can tell for which folder"),
+        "{shown}"
+    );
+    terminal.keys("yes\r");
+    terminal.until("zrig: stopped");
+    let running: Vec<_> = home.list();
+    let running: Vec<_> = running
+        .iter()
+        .filter(|it| it.starts_with("running"))
+        .collect();
+    assert!(
+        running.len() == 1 && running[0].contains(&in_home("busy")),
+        "{running:?}"
+    );
+    home.zrig(&busy, &["stop", &kept])
+        .says("no host is running");
+    home.zrig(&busy, &["stop"]).says("stopped");
+    // Without a host it is a question again.
+    home.zrig(&folder, &another(&program))
+        .refused(&[named, "another folder", "at a terminal"]);
+    fs::write(&file, content).unwrap();
+}
+
+/// RIG-SES-001, RIG-SES-003: with --yes and nobody at a terminal, an ended provider gets no
+/// new start either while another session of the folder has a host.
+#[test]
+fn with_yes_an_ended_run_gets_no_new_start_next_to_an_older_host() {
+    let home = Home::new("older4");
+    let folder = home.folder("app");
+    let [first, second] =
+        two_sessions(&home, &folder).map(|file| file.parent().unwrap().to_owned());
+    home.until_ended(&second, 1);
+    let host = in_the_place_of_a_host_of(&first, true, false);
+    home.run(&folder, &["--yes", "--plain"])
+        .refused(&["still runs for this folder", "session 1"]);
+    assert_eq!(home.runs(&second, "run.starting"), 1);
+    drop(host);
+    home.zrig(&folder, &["stop"]).says("stopped");
+}
+
+/// RIG-SES-001: only a stop after the answer counts, also if a host runs by then.
+#[test]
+fn a_stop_before_the_answer_does_not_end_a_window_that_joins() {
+    let home = Home::new("joins4");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let terminal = home.terminal(&folder, &[]);
+    terminal.until("Press Enter to go on");
+    // Others start a host, stop it and start another one.
+    assert!(home.zrig(&folder, &[]).good);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    assert!(home.zrig(&folder, &[]).good);
+    terminal.keys("\r");
+    terminal.until("The provider exited");
+    let shown = terminal.text();
+    assert!(!shown.contains("asked to stop"), "{shown}");
+    terminal.keys(CTRL_Q);
+    terminal.until("the session goes on");
+    home.zrig(&folder, &["stop"]).says("stopped");
+}
+
+/// RIG-SES-001: nor after a host that ends only while zrig waits for it.
+#[test]
+fn a_host_that_has_ended_meanwhile_gets_no_successor_next_to_such_a_host() {
+    let home = Home::new("after4");
+    let (folder, other) = (home.folder("app"), home.folder("other"));
+    home.start(&folder, &[]);
+    let first = home.kept()[0].clone();
+    home.zrig(&folder, &["stop"]).says("stopped");
+    home.start(&other, &[]);
+    let second = home.kept().into_iter().find(|it| *it != first).unwrap();
+    let file = second.join("session.json");
+    let content = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "").unwrap();
+
+    let host = in_the_place_of_a_host_of(&first, false, false);
+    std::thread::scope(|scope| {
+        let opens = scope.spawn(|| home.zrig(&folder, &[]));
+        until_it_has_surely_looked();
+        assert!(!opens.is_finished());
+        drop(host);
+        let words = ["has ended in the meantime", &could_be_app()];
+        opens.join().unwrap().refused(&words);
+    });
+    assert_eq!(home.runs(&first, "run.starting"), 1);
+    fs::write(&file, content).unwrap();
+    home.zrig(&other, &["stop"]).says("stopped");
+}
+
+/// RIG-SES-001, RIG-CFG-002: a file that names its folder blocks only that one, also if a
+/// newer zrig has written it.
+#[test]
+fn a_session_that_names_its_folder_blocks_no_other_folder() {
+    let home = Home::new("named4");
+    let (folder, other) = (home.folder("app"), home.folder("other"));
+    home.start(&folder, &[]);
+    let file = home.kept()[0].join("session.json");
+    let content = fs::read_to_string(&file).unwrap();
+    let mut newer: serde_json::Value = serde_json::from_str(&content).unwrap();
+    newer["format"] = 2.into();
+    newer["mode"] = "of_a_newer_zrig".into();
+    newer["identity"] = "of a newer zrig".into();
+    newer["more"] = true.into();
+    fs::write(&file, newer.to_string()).unwrap();
+
+    home.start(&other, &[]);
+    home.zrig(&folder, &[])
+        .refused(&["a host still runs for this folder", "format 2"]);
+    home.zrig(&other, &["stop"]).says("stopped");
+    home.zrig(&folder, &["stop"]).says("stopped");
+    fs::write(&file, content).unwrap();
+}
+
+/// RIG-SES-001: nor does a provider that has ended get a new start next to such a host.
+#[test]
+fn an_ended_run_gets_no_new_start_next_to_a_host_that_may_be_of_the_folder() {
+    let home = Home::new("ended4");
+    let (folder, other) = (home.folder("app"), home.folder("other"));
+    home.start(&folder, &[]);
+    let first = home.kept()[0].clone();
+    home.until_ended(&first, 1);
+    home.start(&other, &[]);
+    let second = home.kept().into_iter().find(|it| *it != first).unwrap();
+    let file = second.join("session.json");
+    let content = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "").unwrap();
+
+    // With --yes, nobody needs to be at a terminal.
+    home.run(&folder, &["--yes", "--plain"])
+        .refused(&[&could_be_app(), "zrig stop \""]);
+    let terminal = home.terminal(&folder, &[]);
+    let shown = terminal.until("zrig stop");
+    assert!(shown.contains(&could_be_app()), "{shown}");
+    assert!(!shown.contains("Press Enter"), "{shown}");
+    assert_eq!(home.runs(&first, "run.starting"), 1);
+    fs::write(&file, content).unwrap();
+    home.zrig(&folder, &["stop"]).says("stopped");
+    home.zrig(&other, &["stop"]).says("stopped");
+}
+
+/// RIG-SES-003: nor does the older session come back if the folder was renamed, a link led to
+/// it from its old name, and somebody started over there. A move takes both along.
+#[cfg(unix)]
+#[test]
+fn an_older_session_does_not_come_back_under_the_folders_old_name() {
+    let home = Home::new("linked");
+    let (folder, moved) = (home.folder("app"), home.0.join("moved"));
+    let program = program();
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    fs::rename(&folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &folder).unwrap();
+    let said = home.zrig(&moved, &another(&program));
+    assert!(said.good, "{}", said.err);
+    home.zrig(&moved, &["stop"]).says("stopped");
+    fs::remove_file(&folder).unwrap();
+    fs::rename(&moved, &folder).unwrap();
+
+    // As after a rename: nothing opens before a move.
+    home.zrig(&folder, &[]).refused(&["zrig move", "~/moved"]);
+    home.zrig(&folder, &["move", moved.to_str().unwrap()])
+        .says("goes on in ~/app");
+    let list = home.list();
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert!(list.iter().all(|it| it.contains("~/app")), "{list:?}");
+    assert!(list[0].contains("an older one"), "{list:?}");
+    assert!(list[1].contains("session 2") && !list[1].contains("an older one"));
+}
+
+/// Everything in a directory, by name.
+fn content(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all: Vec<_> = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.clone(), fs::read(path).unwrap()))
+        .collect();
+    all.sort();
+    all
+}
+
+/// RIG-SES-001.
+#[test]
+fn starting_over_leaves_the_older_session_as_it_is() {
+    let home = Home::new("new");
+    let folder = home.folder("app");
+    let program = program();
+    let arguments = ["new", "--provider", "codex", "--program", &program, "--yes"];
+    home.start(&folder, &["--phone"]);
+    let old = home.kept()[0].clone();
+    let phone = |session: &Path| {
+        let file = fs::read(session.join("phone.json")).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&file).unwrap()
+    };
+    let paired = phone(&old);
+
+    home.zrig(&folder, &["new"])
+        .refused(&["with which provider", "zrig new --provider codex"]);
+    home.zrig(&folder, &["new", "--provider", "other"])
+        .refused(&["no provider \"other\""]);
+    home.zrig(&folder, &["new", "--provider", "codex"])
+        .refused(&["zrig stop"]);
+    home.zrig(&folder, &arguments).refused(&["zrig stop"]);
+    assert_eq!(home.kept(), std::slice::from_ref(&old));
+    home.zrig(&folder, &["stop"]).says("stopped");
+    home.zrig(&folder, &["new", "--provider", "codex"])
+        .refused(&["codex was not found"]);
+    assert_eq!(home.kept(), std::slice::from_ref(&old));
+
+    let before = content(&old);
+    let made = home.zrig(&folder, &arguments);
+    assert!(made.good, "{}", made.err);
+    assert!(made.err.contains("will be session 2 of ~"), "{}", made.err);
+    // The phone was set up for the older one.
+    let words = "set up for session 1 cannot enter the new one";
+    assert!(made.err.contains(words), "{}", made.err);
+    assert!(!made.err.contains("no answer"), "{}", made.err);
+    let kept = home.kept();
+    let new = kept.iter().find(|it| **it != old).unwrap();
+    let states = || {
+        let all = home.list();
+        let all = all.iter().map(|line| {
+            let older = line.contains("an older one");
+            (line.split(' ').next().unwrap().to_owned(), older)
+        });
+        all.collect::<Vec<_>>()
+    };
+    let state = |word: &str, older| (word.to_owned(), older);
+    assert_eq!(states(), [state("stopped", true), state("running", false)]);
+
+    // From now on every command means the new one.
+    home.zrig(&folder, &["stop"]).says("stopped");
+    assert_eq!(states(), [state("stopped", true), state("stopped", false)]);
+    assert!(home.zrig(&folder, &["--phone"]).good);
+    assert_eq!(states(), [state("stopped", true), state("running", false)]);
+    // What the phone knows does not fit it.
+    let now = phone(new);
+    assert_ne!(now["key"], paired["key"]);
+    assert_ne!(now["session"], paired["session"]);
+
+    home.zrig(&folder, &["stop"]).says("stopped");
+    assert_eq!(states(), [state("stopped", true), state("stopped", false)]);
+    assert_eq!(content(&old), before);
+    assert_eq!(home.kept(), kept);
+}
+
+/// RIG-SES-001.
+#[test]
+fn a_damaged_session_does_not_keep_anybody_from_starting_over() {
+    let home = Home::new("damaged");
+    let folder = home.folder("app");
+    let program = program();
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let old = home.kept()[0].clone();
+    let logs = content(&old).into_iter().filter(|(path, _)| {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        name.starts_with("log-")
+    });
+    let mut damaged = 0;
+    for (path, mut bytes) in logs {
+        // Behind the header, so that whole records come after it.
+        if bytes.len() > 200 {
+            bytes[100] ^= 1;
+            fs::write(path, bytes).unwrap();
+            damaged += 1;
+        }
+    }
+    assert!(damaged > 0);
+    let before = content(&old);
+    let made = home.zrig(
+        &folder,
+        &["new", "--provider", "codex", "--program", &program, "--yes"],
+    );
+    assert!(made.good, "{}", made.err);
+    assert!(made.err.contains("it is not known"), "{}", made.err);
+    assert_eq!(content(&old), before);
+    assert_eq!(home.kept().len(), 2);
+}
+
+/// RIG-SES-001: two providers never work in one folder, whoever is faster.
+#[test]
+fn starting_over_and_returning_at_once_leave_one_host() {
+    let home = Home::new("race");
+    let folder = home.folder("app");
+    let program = program();
+    home.start(&folder, &[]);
+    let (mut newer, mut refused) = (0, 0);
+    for round in 0..12_u64 {
+        home.zrig(&folder, &["stop"]).says("stopped");
+        let run = |arguments: &[&str]| {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_zrig"))
+                .args(arguments)
+                .current_dir(&folder)
+                .envs(home.variables())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            // A view goes on when its input ends, so it is told to leave.
+            let _ = child.stdin.take().unwrap().write_all(b"detach\n");
+            child
+        };
+        let back = || run(&["--yes", "--plain"]);
+        let new = || run(&["new", "--provider", "codex", "--program", &program, "--yes"]);
+        // Each is first in half of the rounds, by more and more.
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(round / 2 * 4));
+        let (mut back, mut made) = if round % 2 == 0 {
+            let back = back();
+            pause();
+            (back, new())
+        } else {
+            let made = new();
+            pause();
+            (back(), made)
+        };
+        let made = made.wait().unwrap();
+        let _ = back.wait().unwrap();
+        let list = home.list();
+        let runs: Vec<_> = list.iter().filter(|it| it.starts_with("running")).collect();
+        assert!(runs.len() <= 1, "round {round}: {list:?}");
+        assert!(
+            runs.iter().all(|it| !it.contains("an older one")),
+            "round {round}: {list:?}"
+        );
+        if made.success() {
+            newer += 1;
+        } else {
+            refused += 1;
+        }
+        assert_eq!(list.len(), 1 + newer, "round {round}: {list:?}");
+        assert!(home.zrig(&folder, &[]).good);
+    }
+    println!("started over {newer} times, refused {refused} times");
+}
+
+/// RIG-SES-001, RIG-AUTH-003: nothing is made before somebody has agreed, and a stop from
+/// another window in between counts.
+#[cfg(unix)]
+#[test]
+fn starting_over_waits_for_a_yes() {
+    let (home, folder) = with_a_session("over", Then::Start);
+    let old = home.kept();
+    let before = content(&old[0]);
+    let program = program();
+    let arguments = ["new", "--provider", "codex", "--program", &program];
+    home.zrig(&folder, &arguments).refused(&["pressed Enter"]);
+    let terminal = home.terminal(&folder, &arguments);
+    terminal.until("Press Enter to go on");
+    assert!(terminal.text().contains("will be session 2"));
+    terminal.keys("no\r");
+    terminal.until("nothing was started or changed");
+    assert_eq!(
+        (home.kept(), content(&old[0])),
+        (old.clone(), before.clone())
+    );
+
+    // Another window goes on with the older one in the meantime.
+    let terminal = home.terminal(&folder, &arguments);
+    terminal.until("Press Enter to go on");
+    home.start(&folder, &[]);
+    terminal.keys("\r");
+    terminal.until("End it first");
+    assert_eq!(home.kept(), old);
+    home.zrig(&folder, &["stop"]).says("stopped");
+
+    let mut terminal = home.terminal(&folder, &arguments);
+    terminal.until("Press Enter to go on");
+    terminal.keys("\r");
+    terminal.until("The provider exited");
+    terminal.keys(CTRL_Q);
+    terminal.until("the session goes on");
+    terminal.wait();
+    assert_eq!(home.kept().len(), 2);
+}
+
+/// RIG-SES-001: the folder that the older session was for may still exist elsewhere.
+#[cfg(unix)]
+#[test]
+fn starting_over_in_the_place_of_another_folder_needs_a_yes() {
+    let home = Home::new("place");
+    let folder = home.folder("app");
+    let program = program();
+    let arguments = ["new", "--provider", "codex", "--program", &program, "--yes"];
+    home.start(&folder, &[]);
+    fs::rename(&folder, home.0.join("before")).unwrap();
+    let folder = home.folder("app");
+    home.zrig(&folder, &arguments)
+        .refused(&["old folder", "`zrig stop --yes`"]);
+    home.zrig(&folder, &["stop", "--yes"]).says("stopped");
+    home.zrig(&folder, &arguments).refused(&["at a terminal"]);
+    assert_eq!(home.kept().len(), 1);
+    let mut terminal = home.terminal(&folder, &arguments);
+    terminal.until("Type yes to do so");
+    assert!(
+        terminal
+            .text()
+            .contains("not the folder that this session was for")
+    );
+    terminal.keys("yes\r");
+    terminal.until("The provider exited");
+    terminal.keys(CTRL_Q);
+    terminal.until("the session goes on");
+    terminal.wait();
+    let list = home.list();
+    assert!(list[0].contains("session 1") && list[0].contains("another folder has this name"));
+    assert!(
+        list[1].starts_with("running") && list[1].contains("session 2"),
+        "{list:?}"
+    );
 }
 
 /// The home folder is not a project. Only a person can decide that it is.
@@ -2353,6 +3226,44 @@ fn a_yes_counts_after_the_program_has_moved() {
         terminal.until(ended);
         assert_eq!(terminal.until(NEXT).contains(LEFT), may);
     }
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: the new session would never say what may still be running of
+/// the old one, so `zrig new` says it before it asks.
+#[test]
+fn zrig_new_says_what_may_still_be_running_of_the_old_session() {
+    const WORDS: &str = "Something that the provider has started may still be running.";
+    let home = Home::new("rest");
+    let folder = home.folder("app");
+    let program = program();
+    let new = ["new", "--provider", "codex", "--program", &program, "--yes"];
+    // What the last host of the session has said of its run.
+    let says = |session: &Path, words: serde_json::Value| {
+        let file = session.with_added_extension("host");
+        let mut host: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert!(host["over"].is_object(), "{host}");
+        host["over"]["left_words"] = words;
+        fs::write(file, host.to_string()).unwrap();
+    };
+    home.start(&folder, &[]);
+    let first = home.kept().remove(0);
+    home.until_ended(&first, 1);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    says(&first, WORDS.into());
+    let said = home.zrig(&folder, &new);
+    let of_first = format!("in session 1: {WORDS}");
+    assert!(said.good && said.err.contains(&of_first), "{}", said.err);
+
+    // Also where the host could not say it, the note beside the session does.
+    let second = home.kept().into_iter().find(|it| *it != first).unwrap();
+    home.until_ended(&second, 1);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    says(&second, serde_json::Value::Null);
+    fs::write(second.with_added_extension("unconfirmed"), "").unwrap();
+    let said = home.zrig(&folder, &new);
+    let of_second = "something that session 2 had started may still be running.";
+    assert!(said.good && said.err.contains(of_second), "{}", said.err);
 }
 
 /// RIG-LIFE-001, RIG-AUTH-003: however a host ends, the next `zrig` says so if nobody has
@@ -2620,6 +3531,13 @@ fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
         said.says("you can now: nothing");
     }
     zrig(&folder, &["stop"]).says("stopped");
+    // Another one can't be made beside it.
+    let program = program();
+    zrig(
+        &folder,
+        &["new", "--yes", "--provider", "codex", "--program", &program],
+    )
+    .refused(&["zrig keeps its own files in", "pass for you"]);
     // And it can leave, although the folder is still there.
     let out = home.folder("out");
     let old = folder.to_str().unwrap();
@@ -2628,7 +3546,6 @@ fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
     said.says("The provider exited");
     assert!(said.err.contains("  Commands: "), "{}", said.err);
     zrig(&out, &["stop"]).says("stopped");
-    let program = program();
     zrig(
         &folder,
         &["--yes", "--provider", "codex", "--program", &program],
