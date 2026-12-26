@@ -638,6 +638,16 @@ fn a_no_changes_nothing() {
     assert_eq!(fs::read(&file).unwrap(), before);
 }
 
+/// A folder in the home folder, as `zrig` names it.
+fn in_home(name: &str) -> String {
+    format!("~{}{name}", std::path::MAIN_SEPARATOR)
+}
+
+/// What `zrig` says of a host that may belong to the folder `app`.
+fn could_be_app() -> String {
+    format!("It could be {}", in_home("app"))
+}
+
 /// Whether the mode in which Codex reads by itself can be had here. The tests of the adapter
 /// say where that is true.
 fn reads_here() -> bool {
@@ -1049,15 +1059,15 @@ fn another_session_in_a_folder_has_a_mode_of_its_own() {
     let mut known = vec![first.clone()];
     let mut cases = vec![
         // In a script nobody reads what `zrig` says first.
-        (&[][..], "edits", asks_first(), reads_here()),
+        (&[][..], "edits", asks_first(), reads_by_default()),
         (&["--mode", "edits"], "edits", asks_first(), false),
     ];
     if reads_here() {
-        let reads = "reads_and_edits";
+        let named = "reads_and_edits";
         cases.push((
             &["--mode", "reads_and_edits"],
-            reads,
-            READS.join("\n"),
+            named,
+            reads().join("\n"),
             false,
         ));
     }
@@ -2370,7 +2380,7 @@ fn an_older_session_does_not_silently_become_the_current_one() {
 
     // Its host still runs: a second provider must not start next to it.
     home.zrig(&folder, &[])
-        .refused(&[named, "It could be ~/app", "zrig stop \""]);
+        .refused(&[named, &could_be_app(), "zrig stop \""]);
     let terminal = home.terminal(&folder, &["--yes"]);
     let shown = terminal.until("zrig stop");
     assert!(!shown.contains("Type yes"), "{shown}");
@@ -2656,7 +2666,7 @@ fn no_way_in_starts_a_provider_next_to_a_host_that_may_be_of_the_folder() {
         .filter(|it| it.starts_with("running"))
         .collect();
     assert!(
-        running.len() == 1 && running[0].contains("~/busy"),
+        running.len() == 1 && running[0].contains(&in_home("busy")),
         "{running:?}"
     );
     home.zrig(&busy, &["stop", &kept])
@@ -2724,10 +2734,10 @@ fn a_host_that_has_ended_meanwhile_gets_no_successor_next_to_such_a_host() {
     let host = in_the_place_of_a_host_of(&first, false, false);
     std::thread::scope(|scope| {
         let opens = scope.spawn(|| home.zrig(&folder, &[]));
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        until_it_has_surely_looked();
         assert!(!opens.is_finished());
         drop(host);
-        let words = ["has ended in the meantime", "It could be ~/app"];
+        let words = ["has ended in the meantime", &could_be_app()];
         opens.join().unwrap().refused(&words);
     });
     assert_eq!(home.runs(&first, "run.starting"), 1);
@@ -2775,10 +2785,10 @@ fn an_ended_run_gets_no_new_start_next_to_a_host_that_may_be_of_the_folder() {
 
     // With --yes, nobody needs to be at a terminal.
     home.run(&folder, &["--yes", "--plain"])
-        .refused(&["It could be ~/app", "zrig stop \""]);
+        .refused(&[&could_be_app(), "zrig stop \""]);
     let terminal = home.terminal(&folder, &[]);
     let shown = terminal.until("zrig stop");
-    assert!(shown.contains("It could be ~/app"), "{shown}");
+    assert!(shown.contains(&could_be_app()), "{shown}");
     assert!(!shown.contains("Press Enter"), "{shown}");
     assert_eq!(home.runs(&first, "run.starting"), 1);
     fs::write(&file, content).unwrap();
