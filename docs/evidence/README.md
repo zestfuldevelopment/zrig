@@ -101,6 +101,6 @@ Earlier records say that the linked run is not recorded yet. It was run after th
 
 | Record | Covers |
 | --- | --- |
-| [Codex probes with a real model](2026-12-26T033807Z-d2fc386-linux-arm64-codex-model.md) | RIG-PRV-001, live, Linux ARM64. Not reviewed yet |
+| [Codex probes with a real model](2026-12-26T033807Z-d2fc386-linux-arm64-codex-model.md) | RIG-PRV-001, live, Linux ARM64. Accepted on 2026-12-26 ([review](https://github.com/zestfuldevelopment/zrig/pull/156#issuecomment-8083834749)) |
 
 Neither of the Codex runs for RIG-PRV-001 covers a change to a file through a link. What the adapter does with links is described in [providers/codex.md](../providers/codex.md#which-file-an-edit-reaches).

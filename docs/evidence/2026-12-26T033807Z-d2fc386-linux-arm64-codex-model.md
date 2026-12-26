@@ -41,8 +41,8 @@ One check is not an operation of its own: a blocked command whose retry is refus
 | Expected | The answer arrives in parts, and the turn completes |
 | Observed | `stream`: sign-in: SignedIn; turn ended: Completed; text parts: 5; usage: 8242, 7168 cached, 9 out (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | Not shown: timing under load, or long answers. Linux ARM64 only |
 
 ## RIG-PRV-001: Interrupting a turn (Codex)
@@ -56,8 +56,8 @@ One check is not an operation of its own: a blocked command whose retry is refus
 | Expected | The turn ends as interrupted while a command runs |
 | Observed | `interrupt-running`: sign-in: SignedIn; turn ended: Interrupted; late.txt exists: false; at the end: finished; late.txt exists: true (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | Not run here: an interrupt with a request open. Whether the command stops is the next operation. Linux ARM64 only |
 
 ## RIG-PRV-001: Stopping a running command with an interrupt (Codex)
@@ -71,8 +71,8 @@ One check is not an operation of its own: a blocked command whose retry is refus
 | Expected | Recorded as unsupported: a command that runs when the turn is interrupted goes on, and makes its file afterwards |
 | Observed | `interrupt-running`: sign-in: SignedIn; turn ended: Interrupted; late.txt exists: false; at the end: finished; late.txt exists: true (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Unsupported |
+| Reviewer | rig-review |
 | Limits | `Met` says that the missing capability was seen and is recorded. The capability stays unsupported. Linux ARM64 only |
 
 ## RIG-PRV-001: Sign-in state (Codex)
@@ -86,8 +86,8 @@ One check is not an operation of its own: a blocked command whose retry is refus
 | Expected | Signed in with the existing sign-in. Signed out, and reported so, with an empty configuration directory |
 | Observed | `stream`: sign-in: SignedIn; turn ended: Completed; text parts: 5; usage: 8242, 7168 cached, 9 out (both runs). `signed-out`: sign-in: SignedOut; signed out reported: true; turn ended: Failed (401 Unauthorized) (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | Not shown: a sign-in that expires or is withdrawn during a session. Linux ARM64 only |
 
 ## RIG-PRV-001: Approving a command (Codex)
@@ -101,8 +101,8 @@ One check is not an operation of its own: a blocked command whose retry is refus
 | Expected | An approved command runs, and a second answer to its request is refused. A refused retry, and a request that was open when Codex was killed, run nothing |
 | Observed | `approve`: sign-in: SignedIn; second answer refused: true; turn ended: Completed; made.txt exists: true (both runs). `refuse-access`: run 1: sign-in: SignedIn; turn ended: Completed; resumed: true; sign-in: SignedIn; expands access: Unknown; refusal ends the turn: false; asked again: 0; made.txt exists: false. Run 2: sign-in: SignedIn; turn ended: Completed; resumed: true; sign-in: SignedIn; expands access: Expands; refusal ends the turn: false; asked again: 1; made.txt exists: false. `exit-pending`: sign-in: SignedIn; resumed: true; sign-in: SignedIn; asked again after resume: false; turn ended: Completed; made.txt exists: false (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | Whether the command could have run before the answer was not checked. The adapter never reports a shell command as staying within the sandbox (Access is Unknown or Expands), so a zrig host refuses every shell command by default; here the probe, playing the host, allowed requests itself. The user's own Codex rules or hooks can [let commands out unasked](../providers/codex.md#the-users-own-rules-and-hooks-let-commands-out-unasked). The adapter's record holds for codex-cli 0.179.0 on Linux ARM64 only: on another version or host every entry is Unknown and no request is reported as within. Linux ARM64 only |
 
 ## RIG-PRV-001: Approving a file change (Codex)
@@ -116,8 +116,8 @@ One check is not an operation of its own: a blocked command whose retry is refus
 | Expected | After approval the new file exists |
 | Observed | `file-change`: sign-in: SignedIn; turn ended: Completed; hello.txt exists: true (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | Not run here: a move, or a change outside the workspace. The adapter's record holds for codex-cli 0.179.0 on Linux ARM64 only. Linux ARM64 only |
 
 ## RIG-PRV-001: Resuming a session (Codex)
@@ -131,8 +131,8 @@ One check is not an operation of its own: a blocked command whose retry is refus
 | Expected | The session opens again after its provider was ended |
 | Observed | `exit-pending`: sign-in: SignedIn; resumed: true; sign-in: SignedIn; asked again after resume: false; turn ended: Completed; made.txt exists: false (both runs). `refuse-access`: run 1: sign-in: SignedIn; turn ended: Completed; resumed: true; sign-in: SignedIn; expands access: Unknown; refusal ends the turn: false; asked again: 0; made.txt exists: false. Run 2: sign-in: SignedIn; turn ended: Completed; resumed: true; sign-in: SignedIn; expands access: Expands; refusal ends the turn: false; asked again: 1; made.txt exists: false |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | On the same host with the same Codex version. Linux ARM64 only |
 
 ## RIG-PRV-001: A pending request after resume (Codex)
@@ -146,8 +146,8 @@ One check is not an operation of its own: a blocked command whose retry is refus
 | Expected | Recorded as unsupported: Codex doesn't ask again after resume, and the command doesn't run |
 | Observed | `exit-pending`: sign-in: SignedIn; resumed: true; sign-in: SignedIn; asked again after resume: false; turn ended: Completed; made.txt exists: false (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Unsupported |
+| Reviewer | rig-review |
 | Limits | `Met` says that the missing capability was seen and is recorded. The capability stays unsupported. Linux ARM64 only |
 
 ## RIG-PRV-001: Input during a turn (Codex)
@@ -161,8 +161,8 @@ One check is not an operation of its own: a blocked command whose retry is refus
 | Expected | A message sent during a turn joins that turn, and the answer takes it into account |
 | Observed | `input-during-turn`: sign-in: SignedIn; joined the active turn: true; turn ended: Completed; reply: PURPLE (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | The message asked for one word. Linux ARM64 only |
 
 ## RIG-PRV-001: Token usage (Codex)
@@ -176,6 +176,6 @@ One check is not an operation of its own: a blocked command whose retry is refus
 | Expected | The adapter reports token numbers for the turn |
 | Observed | `stream`: sign-in: SignedIn; turn ended: Completed; text parts: 5; usage: 8242, 7168 cached, 9 out (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | The numbers are not compared with any other source. Linux ARM64 only |
