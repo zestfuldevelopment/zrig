@@ -1,0 +1,256 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>zrig · Workshop</title>
+<style>
+@font-face{font-family:JBRig;src:url(data:font/ttf;base64,__FONT_JBRig__) format("truetype");font-weight:400;font-style:normal;}
+@font-face{font-family:JBBoldRig;src:url(data:font/ttf;base64,__FONT_JBBoldRig__) format("truetype");font-weight:400;font-style:normal;}
+@font-face{font-family:ZNerd;src:url(data:font/ttf;base64,__FONT_ZNerd__) format("truetype");font-weight:400;font-style:normal;}
+@font-face{font-family:ZRSpin;src:url(data:font/ttf;base64,__FONT_ZRSpin__) format("truetype");font-weight:400;font-style:normal;}
+
+:root{color-scheme:dark;--a:#5de8bd;--d:#a3acc6;--b:#33394f}
+*{box-sizing:border-box}body{margin:0 auto;padding:clamp(10px,3vh,34px) 0;width:min(96%,980px);background:#090b13;color:#e9eaf7;font:14px/1.5 JBRig,monospace}b,strong{font-family:JBBoldRig,monospace;font-weight:normal}button,select{background:#111524;font:inherit;color:inherit;border:1px solid var(--b);padding:5px 10px;border-radius:4px;cursor:pointer}button:hover,button[aria-pressed=true],select:hover{color:var(--a);border-color:#438775;background:#16302f}button:focus-visible,select:focus-visible,canvas:focus-visible{outline:2px solid #63dafe;outline-offset:1px}header,nav,footer,.flex{display:flex;align-items:center;flex-wrap:wrap;gap:6px}header,footer{justify-content:space-between}header{padding:0 0 12px}nav{margin-bottom:10px}nav button{flex:1 0 auto}main{background:#101220;border:1px solid var(--b);padding:12px 0;overflow:auto}canvas{display:block;width:100%;max-width:912px;margin:auto;aspect-ratio:76/48;user-select:none;touch-action:manipulation}body.zoom canvas{min-width:912px}footer{padding:12px 0}#play{min-width:9ch;color:var(--a)}.muted,.info{color:var(--d)}#tip{color:#b8c8df;margin:8px 0}#keys{margin:6px 0}#keys:empty{display:none}.info{font-size:12px;border-top:1px solid var(--b);padding:12px 0;margin-top:12px}summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}#read{position:absolute;left:-10000px;width:2px;overflow:hidden}input{position:absolute;left:0;top:0;opacity:.001;width:1px;pointer-events:none;font-size:16px}#load{color:var(--a);padding:10px 0}#load[hidden]{display:none}@media(max-width:760px){body{font-size:12px}button,select{padding:6px 7px}header small{display:none}main{padding:6px 0}footer{gap:10px}#tip{min-height:3em}nav{gap:4px}select{max-width:48vw}}
+input[type=range]{position:static;opacity:1;width:100%;pointer-events:auto;accent-color:var(--a);cursor:pointer;flex:1;min-width:70px} #clock{min-width:6ch}footer {flex-wrap:wrap} #query{font:inherit;position:static;opacity:1;width:22ch;background:#142537;border:1px solid #3e8ca6;padding:6px 9px;color:#e9eaf7;pointer-events:auto} @media(max-width:500px){footer{flex-wrap:wrap}} button:disabled{opacity:.45;cursor:default}button:disabled{color:#64708c;cursor:default} 
+[hidden]{display:none!important}body{max-width:952px;padding:16px 0 20px}main{background:#101220;border:1px solid #323950;border-radius:7px;box-shadow:0 12px 42px #04061166}canvas:focus-visible{outline:none}
+button,select{font-size:13px;border-radius:5px}header b{color:var(--a);font-size:17px}#example{background:#5de8bd;color:#0b1920;font-family:JBBoldRig;border-color:#5de8bd}#example:hover{background:#8cf8d7}#tip{min-height:20px;font-size:13px;margin:1px 0 10px}footer{padding:10px 0}nav{gap:6px}#simulate{margin-left:auto;max-width:190px}#view{max-height:calc(100vh - 235px);min-height:0;width:auto;max-width:100%}body.zoom #view{max-height:none;width:912px}#query{border-radius:4px} #trustNow{color:#ffca73;border-color:#ffca73}
+@media(max-height:630px),(max-width:700px){#view{max-height:none;width:100%}#simulate{margin-left:0}} .info{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap}details[open]{width:100%}summary{color:#a3acc6}
+#query{resize:vertical;line-height:1.45;min-height:1.45em;max-height:8em}
+#announce{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}#linearView{font:inherit;font-size:1rem;padding:1em;line-height:1.65;margin:0}body.mist{color-scheme:light;--a:#00654f;--b:#718199;--d:#48556b;background:#e7ecf3;color:#192236}body.mist main,body.mist #query,body.mist select,body.mist button{background:#f6f7fa;border-color:#78869c;color:#192236}body.mist #tip,body.mist summary{color:#48556b}body.mist button:hover,body.mist button[aria-pressed=true]{color:#004573;background:#d8e9fc}body.mist #example{color:white;background:#00654f;border-color:#00654f}body.strong{--d:currentColor}body.strong :is(main,button,select,#query){border-color:currentColor}body :focus-visible,body #view:focus-visible{outline:2px solid var(--a);outline-offset:-2px}body.mist #view:focus-visible{outline-color:#00548f}
+/*MOBILE*/
+</style>
+<header><b>zrig <span class="muted">/ Workshop</span></b><div class="flex"><select id="presentation" aria-label="Presentation"><option value="auto">Auto</option><option value="terminal">Terminal</option><option value="phone">Phone</option><option value="tablet">Tablet</option><option value="both">Side by side</option></select><button data-key="appearanceDemo" aria-keyshortcuts="Control+k q">Appearance</button><button id="style">Pulse</button><button data-key="ascii">ASCII</button><button id="zoom">1:1</button><button data-key="restart">Reset</button></div></header>
+<nav><button id="example" data-key="firstRun">First run</button><button data-key="homeDemo">Home</button><button data-key="continueDemo">Continue</button><button data-key="filesDemo">@ Files</button><button id="slashDemo">/ Commands</button><button id="commandsDemo">F8 More</button><button data-key="F9">F9 Evidence</button><button data-key="F10">F10 Execution</button>
+<select id="simulate" aria-label="Simulate an event"><option value="">Simulate…</option>
+<optgroup label="Guidance"><option value="kbDemo:skills">Skills</option><option value="kbDemo:instructions">Instructions</option><option value="kbDemo:memory">Memory</option><option value="kbDemo:suggest">Suggest a memory</option><option value="kbDemo:update">Review skill update</option><option value="kbDemo:reload">Instructions changed</option></optgroup><optgroup label="Plugins &amp; MCP"><option value="extDemo:plugins">Plugins &amp; MCP</option><option value="extDemo:issue">Create a GitHub issue</option><option value="extDemo:search">Search issues</option><option value="extDemo:docs">Large documentation result</option><option value="extDemo:drop">Retry a safe read</option><option value="extDemo:interrupt">Interrupt a write</option><option value="extDemo:expire">Expire Linear sign-in</option><option value="extDemo:change">Change server endpoint</option><option value="extDemo:capabilities">Change GitHub permissions</option><option value="extDemo:executable">Change zc executable</option><option value="extDemo:project">Review project server</option><option value="extDemo:import">Import sample config</option><option value="extDemo:update">Review plugin update</option></optgroup><optgroup label="Configuration"><option value="settings">Settings</option><option value="config">Effective configuration</option><option value="configReload">Review changes</option></optgroup><optgroup label="Sandbox"><option value="permission">Permissions · Ctrl+O</option><option value="networkDemo">Block download · cached</option><option value="cacheDemo">Block download · no cache</option><option value="cageReduced">Reduce protection</option><option value="cageLost">Lose sandbox</option><option value="cageRestore">Restore sandbox</option><option value="decisions">Audit decisions</option></optgroup>
+<optgroup label="Conversation"><option value="approvalDemo">Approval request</option><option value="questionDemo">Question</option><option value="phoneDemo">Answer on iPhone</option><option value="failDemo">Toggle failed test</option><option value="editQueue">Edit queued prompt</option><option value="runHeld">Run held prompt</option></optgroup>
+<optgroup label="F10 · Execution"><option value="exCase:0">Healthy execution</option><option value="exCase:1">Supervised execution</option><option value="exCase:2">Approaching budget</option><option value="exCase:3">Budget exhausted</option><option value="exCase:4">Additional allocation</option><option value="exCase:5">Subscription fallback</option><option value="exCase:6">Upcoming reset</option><option value="exCase:7">Protected capacity</option><option value="exCase:8">Repeated failed tests</option><option value="exCase:9">Repeated reads</option><option value="exCase:10">Excessive output</option><option value="exCase:11">Stuck agent</option><option value="exCase:12">Sandbox denial</option><option value="exCase:13">Missing authority</option><option value="exCase:14">Lead decision</option><option value="exCase:15">Human decision</option><option value="exCase:16">Partial completion</option><option value="exCase:17">Verification repair</option><option value="exCase:18">Reviewer disagreement</option><option value="exCase:19">Changed acceptance check</option><option value="exCase:20">Stale evidence</option><option value="exCase:21">Subagent overspending</option><option value="exCase:22">Provider outage</option><option value="exCase:23">Interrupted operation</option><option value="exCase:24">Deadline reached</option><option value="exCase:25">Checkpoint recovery</option><option value="exCase:26">Efficient completion</option></optgroup>
+<optgroup label="F9 · Evidence"><option value="pfCase:0">Success</option><option value="pfCase:1">Running</option><option value="pfCase:2">Unverified</option><option value="pfCase:3">Repair and retry</option><option value="pfCase:4">Reviewer disagreement</option><option value="pfCase:5">Sandbox denial</option><option value="pfCase:6">Unrestricted</option><option value="pfCase:7">Budget exhausted</option><option value="pfCase:8">Retry loop</option><option value="pfCase:9">Delegated work</option><option value="pfCase:10">Overlapping edits</option><option value="pfCase:11">External effects</option><option value="pfCase:12">Interrupted</option><option value="pfCase:13">Expired records</option><option value="pfCase:14">Restoration</option></optgroup>
+<optgroup label="First run and accounts"><option value="obCase:existing">Detected account</option><option value="obCase:none">No connections</option><option value="obCase:multiple">Multiple accounts</option><option value="obCase:browser">Browser sign-in</option><option value="obCase:ssh">SSH authorisation</option><option value="obCase:api">Metered API</option><option value="obCase:local">Local models</option><option value="obCase:offline">No internet</option><option value="obCase:spark">Private endpoint</option><option value="obCase:restricted">Restricted workspace</option><option value="obCase:empty">Empty directory</option><option value="obCase:expired">Expired account</option><option value="obCase:wrong">Switch identity</option><option value="obCase:limit">Allowance exhausted</option><option value="obCase:storage">No secure storage</option><option value="obCase:managed">Managed account</option><option value="obCase:agents">Shared reconnect</option><option value="obCase:broken">Doctor · sandbox issue</option></optgroup><optgroup label="Model routing"><option value="rtDemo:balanced">Preview Balanced</option><option value="rtDemo:local">Local inference</option><option value="rtDemo:install">Install a model</option><option value="rtDemo:spark">Connect Atlas</option><option value="rtDemo:queue">60 agent clients</option><option value="rtDemo:explore">Delegate exploration</option><option value="rtDemo:advisor">Advisor consultation</option><option value="rtDemo:retry">Repeated failures</option><option value="rtDemo:limit">Subscription limit</option><option value="rtDemo:private">Private repository</option><option value="rtDemo:offline">Atlas offline</option><option value="rtDemo:small">Context too large</option><option value="rtDemo:bench">Benchmark models</option><option value="rtDemo:budget">Task budget exhausted</option><option value="rtDemo:usage">Routing usage</option></optgroup><optgroup label="Context and tasks"><option value="cxLong">Large context · 164k</option><option value="cxAuto">Automatic fresh task</option><option value="cxFailure">Failed compaction</option></optgroup><optgroup label="Usage"><option value="pressureDemo">High context</option><option value="shortDemo">Low 5h allowance</option><option value="weeklyDemo">Low weekly allowance</option><option value="fallbackDemo">Set fallback</option><option value="limit">Hit limit / refill</option><option value="missingDemo">Missing data</option><option value="moreWindows">Extra limits</option></optgroup>
+<optgroup label="Files"><option value="changeFile">Change attached file</option><option value="toggleIndex">Toggle zexplore index</option><option value="attachments">Manage attachments</option></optgroup><optgroup label="Agents"><option value="switchAgent">Switch demo agent</option></optgroup>
+<optgroup label="Launch"><option value="replay">Replay star</option><option value="manualSetup">No accounts</option><option value="configured">New repository</option><option value="exitApp">Exit</option></optgroup></select></nav><div hidden><button id="shortDemo"></button><button id="weeklyDemo"></button><button id="show"></button><button id="workersDemo"></button><button id="outputDemo"></button><button id="pluginDemo"></button><button id="reset"></button><button id="usageDemo"></button><button id="contextDemo"></button><button id="limitsDemo"></button><button id="pressureDemo"></button><button id="moreWindows"></button><button id="missingDemo"></button><button id="fallbackDemo"></button><button id="limit"></button><button id="layoutA"></button><button id="layoutB"></button><button id="streamDemo"></button><button id="failureDemo"></button><button id="openList"></button><button id="nextEvent"></button><button id="newTurn"></button><button id="emptyDemo"></button><button id="taskDemo"></button><button id="switchDemo"></button><button id="approve"></button><button id="ask"></button><button id="long"></button></div><div id="load">Loading bundled fonts…</div>
+<div id="screens"><main><canvas width="1824" height="1152" id="view" aria-label="zrig workshop terminal" aria-describedby="read" tabindex="0"></canvas><pre id="read"></pre><pre id="linearView" aria-label="zrig text view" tabindex="0" hidden></pre><div id="announce" role="status" aria-atomic="true"></div></main><!--MOBILE--></div>
+<footer><div class="flex"><button id="trustNow" data-key="trustNow" hidden>Y Trust</button><button id="steer" data-key="steerNow" hidden>Steer</button><button id="finishDemo" hidden>Advance</button><button id="ArrowLeft">←</button><button id="ArrowUp">↑</button><button id="ArrowDown">↓</button><button id="ArrowRight">→</button><button id="Tab">Tab</button><button id="details">Details</button><button id="s" hidden>Stop</button><button id="tools" hidden>T Tool results</button><button id="original" hidden>F3 Original</button><button id="copyOutput">Y Copy all</button><button id="findLog">/ Find</button><button id="n">n Next</button><button id="N">N Prev</button><button id="w">Wrap on</button><button id="PanLeft">Pan ←</button><button id="PanRight">Pan →</button><button id="End">End</button><button id="Enter">Enter</button><button id="Escape">Esc</button></div><textarea id="query" rows="1" aria-label="Edit draft" placeholder="Edit draft…" autocomplete="off" spellcheck="false"></textarea></footer>
+<dialog id="manual"><p>Clipboard access unavailable. Use Ctrl+C or ⌘C to copy.</p><textarea aria-label="Text to copy" id="manualText" readonly rows="8" cols="48"></textarea><form method="dialog"><button>Close</button></form></dialog><p id="tip"></p>
+<div class="info">Local demo · Draft recovery on<span id="saveStatus"></span></div>
+<div class="info"><details><summary>Type and glyph credits</summary><pre>JetBrains Mono 2.304 · Regular and Bold · JetBrains
+Zestful Spinners · derived from JuliaMono by cormullion
+Symbols Nerd Font Mono 3.4.0 · Nerd Fonts
+Branch symbol from Octicons by GitHub · https://github.com/primer/octicons
+Mobile phone icon by Font Awesome · https://fontawesome.com · CC BY 4.0
+https://creativecommons.org/licenses/by/4.0/
+All four bundled fonts are embedded unchanged.
+Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded, 
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+&quot;Font Software&quot; refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+&quot;Reserved Font Name&quot; refers to any names specified as such after the
+copyright statement(s).
+
+&quot;Original Version&quot; refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+&quot;Modified Version&quot; refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+&quot;Author&quot; refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION &amp; CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+
+Copyright (c) 2020 - 2023, cormullion
+with Reserved Font Name JuliaMono.
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+http://scripts.sil.org/OFL
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+&quot;Font Software&quot; refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+&quot;Reserved Font Name&quot; refers to any names specified as such after the
+copyright statement(s).
+
+&quot;Original Version&quot; refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+&quot;Modified Version&quot; refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+&quot;Author&quot; refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION &amp; CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+
+The MIT License (MIT)
+
+Copyright (c) 2014 Ryan L McIntyre
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the &quot;Software&quot;), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+</pre></details></div>
+
+
+<script>
+/*APP*/
+</script></html>

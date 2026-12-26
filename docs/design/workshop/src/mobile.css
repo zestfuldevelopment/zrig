@@ -1,0 +1,88 @@
+#presentation{max-width:100%;font:inherit;padding:5px}
+#phone{display:none;--paper:#101220;--raised:#192139;--edge:#3d4965;--text:#eef1ff;--soft:#b1bfd7;--hot:#ffca73;--bad:#ff9398;--cool:#75deff;--accent:#5de8bd;--ground:#132b30;--warn:#302529;--ink:#0d1925}
+body.mist #phone{--paper:#f6f7fa;--raised:#e5ebf4;--edge:#8391a8;--text:#192236;--soft:#48556b;--hot:#874200;--bad:#b0233d;--cool:#00548f;--accent:#00654f;--ground:#def3e8;--warn:#ffe9ca;--ink:white}
+body.strong #phone{--soft:var(--text);--edge:var(--text)}
+body[data-view=both]{max-width:1450px}
+body[data-view=both] #screens{display:grid;grid-template-columns:minmax(0,1fr) minmax(350px,395px);align-items:center;gap:22px}
+body[data-view=both] main{min-width:0}
+body[data-view=phone],body[data-view=tablet]{padding:0;max-width:none;width:100%}
+body:is([data-view=phone],[data-view=tablet]) :is(main,body>nav,body>footer,body>.info,body>#tip,body>header){display:none}
+body:is([data-view=phone],[data-view=tablet],[data-view=both]) #phone{display:flex;flex-direction:column;position:relative;margin:auto;background:var(--paper);color:var(--text);width:100%;max-width:430px;height:min(100dvh,900px);font:1rem/1.52 JBRig,monospace;overflow:hidden;overflow-wrap:anywhere;isolation:isolate;box-shadow:0 12px 60px #04071833;--pad:16px}
+body[data-view=tablet] #phone{max-width:1024px}
+body[data-view=both] #phone{height:min(820px,92dvh);min-height:500px;border:1px solid var(--edge);border-radius:18px;font-size:.92rem}
+#phone *{box-sizing:border-box}
+#phone :is(button,textarea,select,input){font:inherit;color:inherit;background:transparent;position:static;pointer-events:auto;opacity:1;padding:9px;border:1px solid transparent;min-width:0;min-height:44px;border-radius:7px;max-width:100%;line-height:1.35}
+#phone button{cursor:pointer;touch-action:manipulation;white-space:normal;overflow-wrap:anywhere}
+#phone button:hover,#phone button[aria-pressed=true]{background:var(--raised);color:var(--cool)}
+#phone button:disabled{cursor:default;opacity:.55}
+#phone :focus-visible{outline:2px solid var(--cool);outline-offset:-2px}
+#phone .row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#phone .space{justify-content:space-between}
+#phone .grow{flex:1;min-width:0}
+#phone .soft{color:var(--soft)}
+#phone .cool{color:var(--cool)}
+#phone .good{color:var(--accent)}
+#phone .hot{color:var(--hot)}
+#phone .bad{color:var(--bad)}
+#phone .heavy,#phone strong{font-family:JBBoldRig,monospace}
+#phone .solid{background:var(--accent);color:var(--ink);font-family:JBBoldRig,monospace}
+#phone .raised{background:var(--raised);border-color:var(--edge)}
+#phone .block{display:block;width:100%;text-align:left}
+#phone .wide{width:100%;margin:4px 0}
+#phone .entry{display:flex;justify-content:space-between;align-items:center;gap:9px;width:100%;text-align:left;border-bottom:1px solid var(--edge);border-radius:0;padding:12px 2px;min-height:48px}
+#phone .entry span{min-width:0}
+#phone .entry span+span{text-align:right;color:var(--cool)}
+#phone .warn{background:var(--warn);border:1px solid var(--hot);border-radius:9px;padding:14px;margin:12px 0}
+#phone .warn button{border-color:var(--hot)}
+#phone #mhead{border-bottom:1px solid var(--edge);padding:calc(env(safe-area-inset-top) + 5px) 10px 4px;flex:none}
+#phone #mhead button{padding:6px}
+#phone #mhead .row{gap:3px}
+#phone #mhead .truncate{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#phone #mstatus{font-size:.91em;display:flex;gap:4px;overflow:auto;align-items:center}
+#phone #mstatus button{white-space:nowrap;padding:4px 6px;flex:none}
+#phone #mfeed,#phone #mpanel{padding:10px var(--pad);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;flex:1;min-height:0}
+#phone #mfeed p,#phone #mpanel p{margin:7px 0 14px;white-space:pre-wrap}
+#phone .prompt{padding:12px 15px;background:var(--raised);border-left:3px solid var(--cool);margin:8px 0 18px;border-radius:0 9px 9px 0;white-space:pre-wrap}
+#phone .event{margin:10px 0 20px;border-left:1px solid var(--edge);padding-left:12px}
+#phone .event div{padding:4px 0}
+#phone .chip{padding:5px 7px;border:1px solid var(--edge)}
+#phone #mbottom{padding:0 10px calc(10px + env(safe-area-inset-bottom));flex:none;max-height:50%;overflow:auto}
+#phone #mcompose{background:var(--ground);border:1px solid var(--accent);border-radius:10px;padding:6px}
+#phone #mdraft{width:100%;resize:none;display:block;min-height:64px;max-height:20dvh;font-size:max(1rem,1em)}
+#phone #mdraft::placeholder{color:var(--soft)}
+#phone #mcompose .row{gap:4px}
+#phone #mcompose button{padding:6px 9px;min-width:42px}
+#phone #mqueue{max-height:100px;overflow:auto}
+#phone #mqueue button{padding:4px}
+#phone #mnotice:empty{display:none}
+#phone #mnotice{padding:5px 8px;color:var(--hot)}
+#phone #msheet{position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;background:var(--paper);padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#phone #msheet.short{top:auto;max-height:86%;border-radius:16px 16px 0 0;box-shadow:0 -15px 0 100vh #06091488;border:1px solid var(--edge)}
+#phone #mtop{padding:6px 12px;border-bottom:1px solid var(--edge)}
+#phone #mfilter,#phone #mpanel input,#phone #mpanel textarea,#phone #mpanel select{width:100%;background:var(--raised);border-color:var(--edge);font-size:1rem}
+#phone #mfilter{width:calc(100% - 32px);margin:10px auto 0}
+#phone #mpanel pre{font:inherit;white-space:pre;overflow:auto;background:var(--raised);padding:10px;border-radius:8px}
+#phone #mactions{padding:8px 14px;max-height:38%;overflow:auto}
+#phone #mactions:empty{display:none}
+#phone .hero{display:block;width:100%;margin:18px auto;image-rendering:pixelated}
+#phone .gap{height:16px}
+#phone .dot{display:inline-block;background:var(--accent);height:.55em;width:.55em;border-radius:50%;margin-right:8px}
+#phone .pulse{animation:mpulse 2s ease-in-out infinite}
+@keyframes mpulse{50%{opacity:.45}}
+@media(min-width:700px){body[data-view=tablet] #phone{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(300px,1fr);grid-template-rows:auto minmax(0,1fr)}body[data-view=tablet] #mhead{grid-column:1/-1}body[data-view=tablet] #mbottom{align-self:end;max-height:100%}body[data-view=tablet] #phone #msheet{left:45%;border-left:1px solid var(--edge);max-height:100%;top:0;border-radius:0;box-shadow:none}}
+@media(max-width:850px){body[data-view=both] #screens{grid-template-columns:1fr}}
+@media(max-width:600px){body:is([data-view=phone],[data-view=tablet]) #phone{max-width:none;height:100dvh;--pad:14px}}
+@media(max-height:520px){body[data-view=phone] #phone{max-width:none;display:grid;grid-template-columns:55% 45%;grid-template-rows:auto minmax(0,1fr)}body[data-view=phone] #mhead{grid-column:1/-1}body[data-view=phone] #mbottom{max-height:100%;align-self:end}#phone #mdraft{min-height:44px}}
+body:is([data-view=phone],[data-view=tablet]) #phone{height:min(var(--visible,100dvh),100dvh)}
+#phone #mstatus{scrollbar-width:thin}
+#phone #mstatus button{padding:4px}
+#phone #mstatus button:last-child{margin-left:auto}
+#phone #mcompose button{min-width:44px}
+#phone #mhead .row{flex-wrap:nowrap}
+#phone #mfeed>.soft:first-child{margin:6px 0 10px}
+#phone #mactions{display:flex;flex-wrap:wrap;gap:5px}
+#phone #mactions .row{width:100%}
+#phone #mnotice{font-size:.92em}
+#phone #mnotice:empty,#phone p:empty{display:none}
+@media(max-width:360px){#phone #mcompose button{padding:5px}#phone #mcompose .row{gap:2px}}
+@media(prefers-reduced-motion:reduce){#phone .pulse{animation:none}}
