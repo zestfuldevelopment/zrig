@@ -97,6 +97,10 @@ Since those records were reviewed, the platform squad's isolated build passed at
 
 Earlier records say that the linked run is not recorded yet. It was run after they were reviewed: see the [linked run](2026-12-24T003102Z-506c39c-macos-arm64-linked.md).
 
-Not recorded yet, so `Pending`:
+## Codex with a real model, at `d2fc386b`
 
-- **Codex with a real model.** It can run from 2026-12-26 21:58 UTC, on the same revision. The [probes of 2026-12-22](../providers/codex.md) are earlier evidence, from before this revision, and fill no cell.
+| Record | Covers |
+| --- | --- |
+| [Codex probes with a real model](2026-12-26T033807Z-d2fc386-linux-arm64-codex-model.md) | RIG-PRV-001, live, Linux ARM64. Not reviewed yet |
+
+Neither of the Codex runs for RIG-PRV-001 covers a change to a file through a link. What the adapter does with links is described in [providers/codex.md](../providers/codex.md#which-file-an-edit-reaches).
