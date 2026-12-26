@@ -2964,7 +2964,7 @@ fn a_host_that_has_ended_meanwhile_gets_no_successor_next_to_such_a_host() {
     let host = in_the_place_of_a_host_of(&first, false, false);
     std::thread::scope(|scope| {
         let opens = scope.spawn(|| home.zrig(&folder, &[]));
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        until_it_has_surely_looked();
         assert!(!opens.is_finished());
         drop(host);
         let words = ["has ended in the meantime", &could_be_app()];
