@@ -1,0 +1,1582 @@
+[
+  {
+    "id": "01",
+    "objective": "Include every attachment in the token budget",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "01-1",
+        "turn": 1,
+        "input": 73,
+        "cacheRead": 0,
+        "cacheWrite": 73,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 291,
+        "usd": 0.0001985
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "01-2",
+        "turn": 2,
+        "input": 321,
+        "cacheRead": 73,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006506
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "01-3",
+        "turn": 3,
+        "input": 342,
+        "cacheRead": 321,
+        "cacheWrite": 21,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 85,
+        "usd": 0.0001327
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "01-4",
+        "turn": 4,
+        "input": 626,
+        "cacheRead": 342,
+        "cacheWrite": 284,
+        "freshInput": 0,
+        "output": 12,
+        "newBytes": 1135,
+        "usd": 0.0008744
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "01-5",
+        "turn": 5,
+        "input": 643,
+        "cacheRead": 626,
+        "cacheWrite": 17,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 68,
+        "usd": 0.00018370000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "01-6",
+        "turn": 6,
+        "input": 891,
+        "cacheRead": 643,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007726
+      }
+    ]
+  },
+  {
+    "id": "02",
+    "objective": "Recognise uppercase PDF attachments",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "02-1",
+        "turn": 1,
+        "input": 71,
+        "cacheRead": 0,
+        "cacheWrite": 71,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 282,
+        "usd": 0.00019350000000000001
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "02-2",
+        "turn": 2,
+        "input": 319,
+        "cacheRead": 71,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006502
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "02-3",
+        "turn": 3,
+        "input": 352,
+        "cacheRead": 319,
+        "cacheWrite": 33,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 135,
+        "usd": 0.00016230000000000001
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "02-4",
+        "turn": 4,
+        "input": 588,
+        "cacheRead": 352,
+        "cacheWrite": 236,
+        "freshInput": 0,
+        "output": 12,
+        "newBytes": 944,
+        "usd": 0.0007564
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "02-5",
+        "turn": 5,
+        "input": 606,
+        "cacheRead": 588,
+        "cacheWrite": 18,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 69,
+        "usd": 0.00017860000000000003
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "02-6",
+        "turn": 6,
+        "input": 853,
+        "cacheRead": 606,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007627
+      }
+    ]
+  },
+  {
+    "id": "03",
+    "objective": "Keep WebP previews in the image path",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "03-1",
+        "turn": 1,
+        "input": 71,
+        "cacheRead": 0,
+        "cacheWrite": 71,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 283,
+        "usd": 0.00019350000000000001
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "03-2",
+        "turn": 2,
+        "input": 319,
+        "cacheRead": 71,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006502
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "03-3",
+        "turn": 3,
+        "input": 352,
+        "cacheRead": 319,
+        "cacheWrite": 33,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 131,
+        "usd": 0.00016230000000000001
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "03-4",
+        "turn": 4,
+        "input": 580,
+        "cacheRead": 352,
+        "cacheWrite": 228,
+        "freshInput": 0,
+        "output": 10,
+        "newBytes": 912,
+        "usd": 0.0007204
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "03-5",
+        "turn": 5,
+        "input": 595,
+        "cacheRead": 580,
+        "cacheWrite": 15,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 61,
+        "usd": 0.0001695
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "03-6",
+        "turn": 6,
+        "input": 843,
+        "cacheRead": 595,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.000763
+      }
+    ]
+  },
+  {
+    "id": "04",
+    "objective": "Render a one-line file reference without a duplicate end line",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "04-1",
+        "turn": 1,
+        "input": 77,
+        "cacheRead": 0,
+        "cacheWrite": 77,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 308,
+        "usd": 0.0002085
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "04-2",
+        "turn": 2,
+        "input": 325,
+        "cacheRead": 77,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006514
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "04-3",
+        "turn": 3,
+        "input": 384,
+        "cacheRead": 325,
+        "cacheWrite": 59,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 236,
+        "usd": 0.00022850000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "04-4",
+        "turn": 4,
+        "input": 663,
+        "cacheRead": 384,
+        "cacheWrite": 279,
+        "freshInput": 0,
+        "output": 13,
+        "newBytes": 1117,
+        "usd": 0.0008783
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "04-5",
+        "turn": 5,
+        "input": 682,
+        "cacheRead": 663,
+        "cacheWrite": 19,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 74,
+        "usd": 0.0001961
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "04-6",
+        "turn": 6,
+        "input": 930,
+        "cacheRead": 682,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007804
+      }
+    ]
+  },
+  {
+    "id": "05",
+    "objective": "Return the final directory name with a trailing slash",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "05-1",
+        "turn": 1,
+        "input": 75,
+        "cacheRead": 0,
+        "cacheWrite": 75,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 300,
+        "usd": 0.0002035
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "05-2",
+        "turn": 2,
+        "input": 323,
+        "cacheRead": 75,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.000651
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "05-3",
+        "turn": 3,
+        "input": 338,
+        "cacheRead": 323,
+        "cacheWrite": 15,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 61,
+        "usd": 0.00011810000000000001
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "05-4",
+        "turn": 4,
+        "input": 541,
+        "cacheRead": 338,
+        "cacheWrite": 203,
+        "freshInput": 0,
+        "output": 17,
+        "newBytes": 810,
+        "usd": 0.0007111000000000001
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "05-5",
+        "turn": 5,
+        "input": 563,
+        "cacheRead": 541,
+        "cacheWrite": 22,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 89,
+        "usd": 0.00017920000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "05-6",
+        "turn": 6,
+        "input": 811,
+        "cacheRead": 563,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007566000000000001
+      }
+    ]
+  },
+  {
+    "id": "06",
+    "objective": "Count pasted Windows line endings once",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "06-1",
+        "turn": 1,
+        "input": 72,
+        "cacheRead": 0,
+        "cacheWrite": 72,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 288,
+        "usd": 0.00019600000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "06-2",
+        "turn": 2,
+        "input": 320,
+        "cacheRead": 72,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006504
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "06-3",
+        "turn": 3,
+        "input": 348,
+        "cacheRead": 320,
+        "cacheWrite": 28,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 110,
+        "usd": 0.00015000000000000001
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "06-4",
+        "turn": 4,
+        "input": 548,
+        "cacheRead": 348,
+        "cacheWrite": 200,
+        "freshInput": 0,
+        "output": 14,
+        "newBytes": 800,
+        "usd": 0.0006816
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "06-5",
+        "turn": 5,
+        "input": 566,
+        "cacheRead": 548,
+        "cacheWrite": 18,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 75,
+        "usd": 0.00017060000000000003
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "06-6",
+        "turn": 6,
+        "input": 814,
+        "cacheRead": 566,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007572000000000001
+      }
+    ]
+  },
+  {
+    "id": "07",
+    "objective": "Keep a 500-character paste unfolded",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "07-1",
+        "turn": 1,
+        "input": 72,
+        "cacheRead": 0,
+        "cacheWrite": 72,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 285,
+        "usd": 0.00019600000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "07-2",
+        "turn": 2,
+        "input": 319,
+        "cacheRead": 72,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006479
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "07-3",
+        "turn": 3,
+        "input": 338,
+        "cacheRead": 319,
+        "cacheWrite": 19,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 74,
+        "usd": 0.0001273
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "07-4",
+        "turn": 4,
+        "input": 548,
+        "cacheRead": 338,
+        "cacheWrite": 210,
+        "freshInput": 0,
+        "output": 15,
+        "newBytes": 842,
+        "usd": 0.0007126
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "07-5",
+        "turn": 5,
+        "input": 569,
+        "cacheRead": 548,
+        "cacheWrite": 21,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 81,
+        "usd": 0.00017810000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "07-6",
+        "turn": 6,
+        "input": 816,
+        "cacheRead": 569,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007553000000000001
+      }
+    ]
+  },
+  {
+    "id": "08",
+    "objective": "Clear stale undo history when replacing a draft",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "08-1",
+        "turn": 1,
+        "input": 75,
+        "cacheRead": 0,
+        "cacheWrite": 75,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 297,
+        "usd": 0.0002035
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "08-2",
+        "turn": 2,
+        "input": 322,
+        "cacheRead": 75,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006485
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "08-3",
+        "turn": 3,
+        "input": 348,
+        "cacheRead": 322,
+        "cacheWrite": 26,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 101,
+        "usd": 0.0001454
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "08-4",
+        "turn": 4,
+        "input": 627,
+        "cacheRead": 348,
+        "cacheWrite": 279,
+        "freshInput": 0,
+        "output": 17,
+        "newBytes": 1117,
+        "usd": 0.0009031
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "08-5",
+        "turn": 5,
+        "input": 649,
+        "cacheRead": 627,
+        "cacheWrite": 22,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 87,
+        "usd": 0.00019640000000000003
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "08-6",
+        "turn": 6,
+        "input": 896,
+        "cacheRead": 649,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007713
+      }
+    ]
+  },
+  {
+    "id": "09",
+    "objective": "Round partial token estimates up",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "09-1",
+        "turn": 1,
+        "input": 71,
+        "cacheRead": 0,
+        "cacheWrite": 71,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 282,
+        "usd": 0.00019350000000000001
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "09-2",
+        "turn": 2,
+        "input": 319,
+        "cacheRead": 71,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006502
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "09-3",
+        "turn": 3,
+        "input": 335,
+        "cacheRead": 319,
+        "cacheWrite": 16,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 65,
+        "usd": 0.0001198
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "09-4",
+        "turn": 4,
+        "input": 587,
+        "cacheRead": 335,
+        "cacheWrite": 252,
+        "freshInput": 0,
+        "output": 20,
+        "newBytes": 1008,
+        "usd": 0.000857
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "09-5",
+        "turn": 5,
+        "input": 612,
+        "cacheRead": 587,
+        "cacheWrite": 25,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 99,
+        "usd": 0.00019590000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "09-6",
+        "turn": 6,
+        "input": 859,
+        "cacheRead": 612,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007639
+      }
+    ]
+  },
+  {
+    "id": "10",
+    "objective": "Accept the configured numeric lower bound",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "10-1",
+        "turn": 1,
+        "input": 73,
+        "cacheRead": 0,
+        "cacheWrite": 73,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 289,
+        "usd": 0.0001985
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "10-2",
+        "turn": 2,
+        "input": 320,
+        "cacheRead": 73,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006481
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "10-3",
+        "turn": 3,
+        "input": 350,
+        "cacheRead": 320,
+        "cacheWrite": 30,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 117,
+        "usd": 0.000155
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "10-4",
+        "turn": 4,
+        "input": 629,
+        "cacheRead": 350,
+        "cacheWrite": 279,
+        "freshInput": 0,
+        "output": 15,
+        "newBytes": 1117,
+        "usd": 0.0008874999999999999
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "10-5",
+        "turn": 5,
+        "input": 649,
+        "cacheRead": 629,
+        "cacheWrite": 20,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 81,
+        "usd": 0.00019180000000000003
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "10-6",
+        "turn": 6,
+        "input": 897,
+        "cacheRead": 649,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007738
+      }
+    ]
+  },
+  {
+    "id": "11",
+    "objective": "Reject fractional values for integer controls",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "11-1",
+        "turn": 1,
+        "input": 74,
+        "cacheRead": 0,
+        "cacheWrite": 74,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 293,
+        "usd": 0.000201
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "11-2",
+        "turn": 2,
+        "input": 321,
+        "cacheRead": 74,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006483
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "11-3",
+        "turn": 3,
+        "input": 350,
+        "cacheRead": 321,
+        "cacheWrite": 29,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 113,
+        "usd": 0.00015270000000000003
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "11-4",
+        "turn": 4,
+        "input": 629,
+        "cacheRead": 350,
+        "cacheWrite": 279,
+        "freshInput": 0,
+        "output": 19,
+        "newBytes": 1117,
+        "usd": 0.0009195
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "11-5",
+        "turn": 5,
+        "input": 653,
+        "cacheRead": 629,
+        "cacheWrite": 24,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 95,
+        "usd": 0.00020180000000000003
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "11-6",
+        "turn": 6,
+        "input": 900,
+        "cacheRead": 653,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007721000000000001
+      }
+    ]
+  },
+  {
+    "id": "12",
+    "objective": "Round-trip the Ask first configuration alias",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "12-1",
+        "turn": 1,
+        "input": 73,
+        "cacheRead": 0,
+        "cacheWrite": 73,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 292,
+        "usd": 0.0001985
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "12-2",
+        "turn": 2,
+        "input": 321,
+        "cacheRead": 73,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006506
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "12-3",
+        "turn": 3,
+        "input": 351,
+        "cacheRead": 321,
+        "cacheWrite": 30,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 120,
+        "usd": 0.0001552
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "12-4",
+        "turn": 4,
+        "input": 630,
+        "cacheRead": 351,
+        "cacheWrite": 279,
+        "freshInput": 0,
+        "output": 19,
+        "newBytes": 1117,
+        "usd": 0.0009197
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "12-5",
+        "turn": 5,
+        "input": 655,
+        "cacheRead": 630,
+        "cacheWrite": 25,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 98,
+        "usd": 0.0002045
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "12-6",
+        "turn": 6,
+        "input": 903,
+        "cacheRead": 655,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007750000000000001
+      }
+    ]
+  },
+  {
+    "id": "13",
+    "objective": "Interpret a tenth of a dollar as ten cents",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "13-1",
+        "turn": 1,
+        "input": 74,
+        "cacheRead": 0,
+        "cacheWrite": 74,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 293,
+        "usd": 0.000201
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "13-2",
+        "turn": 2,
+        "input": 321,
+        "cacheRead": 74,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006483
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "13-3",
+        "turn": 3,
+        "input": 341,
+        "cacheRead": 321,
+        "cacheWrite": 20,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 80,
+        "usd": 0.00013020000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "13-4",
+        "turn": 4,
+        "input": 621,
+        "cacheRead": 341,
+        "cacheWrite": 280,
+        "freshInput": 0,
+        "output": 15,
+        "newBytes": 1117,
+        "usd": 0.0008882
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "13-5",
+        "turn": 5,
+        "input": 641,
+        "cacheRead": 621,
+        "cacheWrite": 20,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 80,
+        "usd": 0.00019020000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "13-6",
+        "turn": 6,
+        "input": 888,
+        "cacheRead": 641,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007697
+      }
+    ]
+  },
+  {
+    "id": "14",
+    "objective": "Convert CLI hour deadlines to minutes",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "14-1",
+        "turn": 1,
+        "input": 72,
+        "cacheRead": 0,
+        "cacheWrite": 72,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 288,
+        "usd": 0.00019600000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "14-2",
+        "turn": 2,
+        "input": 320,
+        "cacheRead": 72,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006504
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "14-3",
+        "turn": 3,
+        "input": 357,
+        "cacheRead": 320,
+        "cacheWrite": 37,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 148,
+        "usd": 0.00017250000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "14-4",
+        "turn": 4,
+        "input": 636,
+        "cacheRead": 357,
+        "cacheWrite": 279,
+        "freshInput": 0,
+        "output": 10,
+        "newBytes": 1117,
+        "usd": 0.0008489
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "14-5",
+        "turn": 5,
+        "input": 651,
+        "cacheRead": 636,
+        "cacheWrite": 15,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 59,
+        "usd": 0.0001807
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "14-6",
+        "turn": 6,
+        "input": 899,
+        "cacheRead": 651,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007742000000000001
+      }
+    ]
+  },
+  {
+    "id": "15",
+    "objective": "Reject a deadline exceeding seven days",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "15-1",
+        "turn": 1,
+        "input": 73,
+        "cacheRead": 0,
+        "cacheWrite": 73,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 289,
+        "usd": 0.0001985
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "15-2",
+        "turn": 2,
+        "input": 320,
+        "cacheRead": 73,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006481
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "15-3",
+        "turn": 3,
+        "input": 358,
+        "cacheRead": 320,
+        "cacheWrite": 38,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 150,
+        "usd": 0.00017500000000000003
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "15-4",
+        "turn": 4,
+        "input": 637,
+        "cacheRead": 358,
+        "cacheWrite": 279,
+        "freshInput": 0,
+        "output": 12,
+        "newBytes": 1117,
+        "usd": 0.0008650999999999999
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "15-5",
+        "turn": 5,
+        "input": 654,
+        "cacheRead": 637,
+        "cacheWrite": 17,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 67,
+        "usd": 0.00018590000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "15-6",
+        "turn": 6,
+        "input": 902,
+        "cacheRead": 654,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007748000000000001
+      }
+    ]
+  },
+  {
+    "id": "16",
+    "objective": "Return unused allocation after settlement",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "16-1",
+        "turn": 1,
+        "input": 74,
+        "cacheRead": 0,
+        "cacheWrite": 74,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 293,
+        "usd": 0.000201
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "16-2",
+        "turn": 2,
+        "input": 321,
+        "cacheRead": 74,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006483
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "16-3",
+        "turn": 3,
+        "input": 348,
+        "cacheRead": 321,
+        "cacheWrite": 27,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 106,
+        "usd": 0.0001477
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "16-4",
+        "turn": 4,
+        "input": 523,
+        "cacheRead": 348,
+        "cacheWrite": 175,
+        "freshInput": 0,
+        "output": 16,
+        "newBytes": 701,
+        "usd": 0.0006351
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "16-5",
+        "turn": 5,
+        "input": 545,
+        "cacheRead": 523,
+        "cacheWrite": 22,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 86,
+        "usd": 0.0001756
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "16-6",
+        "turn": 6,
+        "input": 792,
+        "cacheRead": 545,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007505000000000001
+      }
+    ]
+  },
+  {
+    "id": "17",
+    "objective": "Prevent duplicate reservation with a different amount",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "17-1",
+        "turn": 1,
+        "input": 77,
+        "cacheRead": 0,
+        "cacheWrite": 77,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 305,
+        "usd": 0.0002085
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "17-2",
+        "turn": 2,
+        "input": 324,
+        "cacheRead": 77,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006489
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "17-3",
+        "turn": 3,
+        "input": 338,
+        "cacheRead": 324,
+        "cacheWrite": 14,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 55,
+        "usd": 0.0001158
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "17-4",
+        "turn": 4,
+        "input": 581,
+        "cacheRead": 338,
+        "cacheWrite": 243,
+        "freshInput": 0,
+        "output": 16,
+        "newBytes": 972,
+        "usd": 0.0008031
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "17-5",
+        "turn": 5,
+        "input": 602,
+        "cacheRead": 581,
+        "cacheWrite": 21,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 83,
+        "usd": 0.00018470000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "17-6",
+        "turn": 6,
+        "input": 850,
+        "cacheRead": 602,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007644
+      }
+    ]
+  },
+  {
+    "id": "18",
+    "objective": "Make repeated settlement idempotent",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "18-1",
+        "turn": 1,
+        "input": 72,
+        "cacheRead": 0,
+        "cacheWrite": 72,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 287,
+        "usd": 0.00019600000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "18-2",
+        "turn": 2,
+        "input": 320,
+        "cacheRead": 72,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006504
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "18-3",
+        "turn": 3,
+        "input": 333,
+        "cacheRead": 320,
+        "cacheWrite": 13,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 53,
+        "usd": 0.00011249999999999998
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "18-4",
+        "turn": 4,
+        "input": 610,
+        "cacheRead": 333,
+        "cacheWrite": 277,
+        "freshInput": 0,
+        "output": 15,
+        "newBytes": 1106,
+        "usd": 0.0008791
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "18-5",
+        "turn": 5,
+        "input": 630,
+        "cacheRead": 610,
+        "cacheWrite": 20,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 81,
+        "usd": 0.00018800000000000002
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "18-6",
+        "turn": 6,
+        "input": 878,
+        "cacheRead": 630,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007700000000000001
+      }
+    ]
+  },
+  {
+    "id": "19",
+    "objective": "Prevent a restored context from aliasing the old snapshot",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "19-1",
+        "turn": 1,
+        "input": 77,
+        "cacheRead": 0,
+        "cacheWrite": 77,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 306,
+        "usd": 0.0002085
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "19-2",
+        "turn": 2,
+        "input": 325,
+        "cacheRead": 77,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006514
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "19-3",
+        "turn": 3,
+        "input": 333,
+        "cacheRead": 325,
+        "cacheWrite": 8,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 35,
+        "usd": 0.00010099999999999999
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "19-4",
+        "turn": 4,
+        "input": 492,
+        "cacheRead": 333,
+        "cacheWrite": 159,
+        "freshInput": 0,
+        "output": 15,
+        "newBytes": 633,
+        "usd": 0.0005841
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "19-5",
+        "turn": 5,
+        "input": 512,
+        "cacheRead": 492,
+        "cacheWrite": 20,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 80,
+        "usd": 0.0001644
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "19-6",
+        "turn": 6,
+        "input": 759,
+        "cacheRead": 512,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007439
+      }
+    ]
+  },
+  {
+    "id": "20",
+    "objective": "Show seconds remaining after full minutes",
+    "accepted": true,
+    "calls": [
+      {
+        "model": "scripted-reference-v1",
+        "call": "20-1",
+        "turn": 1,
+        "input": 73,
+        "cacheRead": 0,
+        "cacheWrite": 73,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 290,
+        "usd": 0.0001985
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "20-2",
+        "turn": 2,
+        "input": 321,
+        "cacheRead": 73,
+        "cacheWrite": 248,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 991,
+        "usd": 0.0006506
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "20-3",
+        "turn": 3,
+        "input": 340,
+        "cacheRead": 321,
+        "cacheWrite": 19,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 77,
+        "usd": 0.00012770000000000001
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "20-4",
+        "turn": 4,
+        "input": 548,
+        "cacheRead": 340,
+        "cacheWrite": 208,
+        "freshInput": 0,
+        "output": 10,
+        "newBytes": 832,
+        "usd": 0.000668
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "20-5",
+        "turn": 5,
+        "input": 563,
+        "cacheRead": 548,
+        "cacheWrite": 15,
+        "freshInput": 0,
+        "output": 2,
+        "newBytes": 59,
+        "usd": 0.0001631
+      },
+      {
+        "model": "scripted-reference-v1",
+        "call": "20-6",
+        "turn": 6,
+        "input": 810,
+        "cacheRead": 563,
+        "cacheWrite": 247,
+        "freshInput": 0,
+        "output": 3,
+        "newBytes": 991,
+        "usd": 0.0007541000000000001
+      }
+    ]
+  }
+]

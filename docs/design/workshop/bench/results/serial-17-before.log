@@ -1,0 +1,20 @@
+PASS Include every attachment in the token budget
+PASS Recognise uppercase PDF attachments
+PASS Keep WebP previews in the image path
+PASS Render a one-line file reference without a duplicate end line
+PASS Return the final directory name with a trailing slash
+PASS Count pasted Windows line endings once
+PASS Keep a 500-character paste unfolded
+PASS Clear stale undo history when replacing a draft
+PASS Round partial token estimates up
+PASS Accept the configured numeric lower bound
+PASS Reject fractional values for integer controls
+PASS Round-trip the Ask first configuration alias
+PASS Interpret a tenth of a dollar as ten cents
+PASS Convert CLI hour deadlines to minutes
+PASS Reject a deadline exceeding seven days
+PASS Return unused allocation after settlement
+FAIL Prevent duplicate reservation with a different amount
+PASS Make repeated settlement idempotent
+PASS Prevent a restored context from aliasing the old snapshot
+PASS Show seconds remaining after full minutes

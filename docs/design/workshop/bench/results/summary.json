@@ -1,0 +1,63 @@
+{
+  "mode": "Known-patch replay · estimated four-byte units · no model",
+  "prices": {
+    "cacheRead": 0.2,
+    "cacheWrite": 2.5,
+    "freshInput": 2,
+    "output": 8
+  },
+  "variants": {
+    "serial": {
+      "tasks": 20,
+      "accepted": 20,
+      "calls": 120,
+      "medianTurns": 6,
+      "cacheRead": 0,
+      "cacheWrite": 56101,
+      "freshInput": 0,
+      "output": 512,
+      "totalUSD": 0.1443485,
+      "usdPerAccepted": 0.00721743,
+      "incrementalWritesMatch": false
+    },
+    "frozen": {
+      "tasks": 20,
+      "accepted": 20,
+      "calls": 120,
+      "medianTurns": 6,
+      "cacheRead": 38910,
+      "cacheWrite": 17191,
+      "freshInput": 0,
+      "output": 512,
+      "totalUSD": 0.0548555,
+      "usdPerAccepted": 0.00274278,
+      "incrementalWritesMatch": true
+    },
+    "digest": {
+      "tasks": 20,
+      "accepted": 20,
+      "calls": 120,
+      "medianTurns": 6,
+      "cacheRead": 21646,
+      "cacheWrite": 8300,
+      "freshInput": 0,
+      "output": 512,
+      "totalUSD": 0.0291752,
+      "usdPerAccepted": 0.00145876,
+      "incrementalWritesMatch": true
+    },
+    "batched": {
+      "tasks": 20,
+      "accepted": 20,
+      "calls": 80,
+      "medianTurns": 4,
+      "cacheRead": 11070,
+      "cacheWrite": 8220,
+      "freshInput": 0,
+      "output": 504,
+      "totalUSD": 0.026796,
+      "usdPerAccepted": 0.0013398,
+      "incrementalWritesMatch": true
+    }
+  }
+}
