@@ -235,6 +235,8 @@ App Server does not say whether such rules exist. `config/read` with its layers,
 
 A `PermissionRequest` hook of the user's own can do the same. With a trusted hook that allows everything, a call with `require_escalated` wrote outside the workspace and Codex sent no request (6 runs, same version, host and stand-in, in a session that asks first). `hooks/list` does list hooks, but not what they decide.
 
+**Such a hook lets edits through too.** With a trusted hook that allows everything, Codex added a file in the workspace, one outside it and one in `.git`, and sent no request (3 runs each, same version, host and stand-in, in a session that asks first). A rule that allows `apply_patch` did not have that effect: Codex still asked (3 runs).
+
 The adapter therefore sends a notice whenever it reports an active sandbox. It does not read the rules file or list the hooks. It also never offers a choice that would add a rule: Codex suggests one with most commands, and the adapter reports it as not offered.
 
 **An edit that Codex didn't ask about is named.** In a session that asks before each edit, the adapter notes every edit that Codex sent a request for. If one ends as made without a request, a notice follows it: "Codex made this edit without asking you", with the first files. It adds that a hook of the user's own may have allowed it, because Codex doesn't say what did. A place outside the project or in `.git` is named, and so is a path that goes through a link. This doesn't prevent the edit.
@@ -332,7 +334,7 @@ An allowed file change through a symbolic link to a folder outside the workspace
 
 **Not in zrig, for now.** The user's own Codex settings can let commands in the sandbox use the network, and Codex passes that on to a session that zrig opens. A command with the network can reach more than the sandbox shows, so an approval would promise too much. The adapter therefore sends `sandbox_workspace_write.network_access = false` with every session, new or resumed.
 
-This overrides something that the person may have chosen on purpose. So it holds only in zrig, their configuration file stays as it is, and zrig says so before a session starts. It stays until it's decided when a session may use the network.
+This overrides something that the person may have chosen on purpose. So it holds only in zrig, their configuration file stays as it is, and it is written down here. The text before a start names it in a mode in which commands run, and leaves it out where zrig refuses them. It stays until it's decided when a session may use the network.
 
 **The check behind it.** Codex reports `networkAccess` for the session. Unless that is `false`, the adapter treats the sandbox as unknown. No request then counts as inside it, so none can be allowed, and the person reads why. If the setting changes during a session, the adapter closes it.
 

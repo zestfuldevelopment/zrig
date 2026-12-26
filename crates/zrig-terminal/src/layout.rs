@@ -216,6 +216,7 @@ pub(crate) fn status_line(
     cursor: Option<&Cursor>,
     session: &SessionId,
     details: bool,
+    stopped: bool,
 ) -> Vec<Row> {
     let Some(sync) = sync else {
         let mut out = Vec::new();
@@ -227,6 +228,7 @@ pub(crate) fn status_line(
         return out;
     };
     let link = match sync {
+        _ if stopped => "stopped",
         Sync::Live => "connected",
         Sync::CatchingUp { .. } => "catching up",
         Sync::Gap { .. } => "missing events",
@@ -359,6 +361,41 @@ pub(crate) fn interrupt_word(state: &State) -> &'static str {
     }
 }
 
+/// True after a crash of the host too, when a command may still be running.
+/// In the past tense, because this view doesn't hear of a host that starts later.
+const STOPPED: &str = "! STOPPED: zrig wasn't running this session when this was read. This is what \
+                       was stored. Nothing can be sent.";
+
+const NO_ANSWER: &str = "This request got no answer before the session stopped.";
+
+/// Whether the last run left this request without an answer. A host that stopped has
+/// withdrawn it, and one that was killed could not. A provider that is stopped can still
+/// close its own just before it exits. Its turn is lost all the same.
+pub fn was_unanswered(state: &State, request: &Request) -> bool {
+    let last = state.run.as_ref().map(|run| run.id);
+    let mut turns = state.turns.iter();
+    let turn = turns.find(|it| Some(&it.id) == request.turn.as_ref());
+    let was_open = match (&request.status, &request.reason) {
+        (RequestStatus::Pending, _)
+        | (RequestStatus::Withdrawn, Some(WithdrawReason::RunEnded)) => true,
+        (RequestStatus::Withdrawn, Some(WithdrawReason::Provider)) => {
+            turn.is_some_and(|turn| turn.outcome == Some(TurnOutcome::Lost))
+        }
+        _ => false,
+    };
+    was_open && turn.is_none_or(|turn| Some(turn.run) == last)
+}
+
+/// Whether nobody can answer this any more, because its session has stopped. For requests of
+/// earlier runs, the usual words hold.
+pub(crate) fn was_open(client: &Client, request: &Request) -> bool {
+    client.is_stopped() && was_unanswered(client.state(), request)
+}
+
+pub(crate) fn unanswered_rows(page: Page, out: &mut Vec<Row>) {
+    page.say(out, Style::Alert, &format!("  {NO_ANSWER}"));
+}
+
 /// What the program that opens a view knows about where it is.
 #[derive(Clone, Debug, Default)]
 pub struct Here {
@@ -408,6 +445,8 @@ pub(crate) struct Can {
     pub(crate) again: Option<&'static str>,
     /// The view says by itself that no sandbox is known of, so the banners leave it out.
     pub(crate) says_unknown_sandbox: bool,
+    /// The session has no host, and only what was stored of it is shown.
+    pub(crate) stopped: bool,
 }
 
 impl Can {
@@ -419,6 +458,7 @@ impl Can {
             send: offered.contains(&Action::Submit),
             again: offered.iter().any(interrupt).then_some(again),
             says_unknown_sandbox: false,
+            stopped: client.is_stopped(),
         }
     }
 }
@@ -480,7 +520,8 @@ fn run_banners(
                 }
             }
         }
-        if run.status == RunStatus::Ready {
+        // What holds while a provider runs is no news of one that zrig has stopped.
+        if run.status == RunStatus::Ready && !can.stopped {
             match &run.approver {
                 Some(Approver::User) => {}
                 Some(Approver::Provider) => page.say(
@@ -497,7 +538,7 @@ fn run_banners(
         }
         // Also once the run has ended: it is how the session is kept.
         out.extend(mode_rows(page, state));
-        if run.status != RunStatus::Ended {
+        if run.status != RunStatus::Ended && !can.stopped {
             let said =
                 run.sandbox.is_some() || (unknown_sandbox(state) && !can.says_unknown_sandbox);
             if let Some(words) = sandbox_words(run.sandbox.as_ref()).filter(|_| said) {
@@ -524,7 +565,7 @@ pub(crate) fn turn_rows(
     };
     match turn.outcome {
         Some(TurnOutcome::Failed) => page.say(out, Style::Alert, "! The turn failed."),
-        Some(TurnOutcome::Lost) if restart::forgotten(state, turn) => {
+        Some(TurnOutcome::Lost) if can.stopped || restart::forgotten(state, turn) => {
             let words = format!("! {}", restart::lost_turn(state, can.send));
             page.say(out, Style::Alert, &words);
         }
@@ -538,6 +579,11 @@ pub(crate) fn turn_rows(
             let words = format!(
                 "! The turn was lost: what it did last is unknown. Check what it changed{again}."
             );
+            page.say(out, Style::Alert, &words);
+        }
+        // Its end was not stored, and nobody will hear of it.
+        None if can.stopped => {
+            let words = format!("! {}", restart::lost_turn(state, false));
             page.say(out, Style::Alert, &words);
         }
         _ => {}
@@ -780,7 +826,11 @@ pub(crate) fn state_banners(
     can: Can,
 ) -> Vec<Row> {
     let mut out = Vec::new();
-    sync_banner(page, &mut out, sync, received(state));
+    if can.stopped {
+        page.say(&mut out, Style::Alert, STOPPED);
+    } else {
+        sync_banner(page, &mut out, sync, received(state));
+    }
     run_banners(page, &mut out, here, state, *sync == Sync::Live, can);
     unresolved_banner(page, &mut out, state);
     out
@@ -925,17 +975,29 @@ pub(crate) fn identity(request: &Request) -> String {
     format!(" rev {} ‹{id}›", request.revision)
 }
 
+/// Whether somebody can still answer a request.
+pub(crate) enum Chance<'a> {
+    /// Unless this speaks against it.
+    Unless(Option<&'a Reason>),
+    /// It was open when the session stopped. What speaks for or against an answer is over.
+    Never,
+}
+
 /// The parts of a request a person needs to read before answering it. `refused`
 /// is why core would take no answer to it. `known` follows the heading.
 pub(crate) fn request_rows(
     page: Page,
     request: &Request,
     state: &State,
-    refused: Option<&Reason>,
+    chance: Chance,
     known: &str,
     current: bool,
     folder: Option<&Path>,
 ) -> Vec<Row> {
+    let (refused, is_over) = match chance {
+        Chance::Unless(refused) => (refused, false),
+        Chance::Never => (None, true),
+    };
     let mut out = Vec::new();
     let kind = match (&request.ask, request.status) {
         (Ask::Approval { .. }, RequestStatus::Pending) if current => "approval needed",
@@ -972,6 +1034,9 @@ pub(crate) fn request_rows(
                 page.quote(&mut out, "", &text::lines(reason), true);
             }
             operation_rows(page, &mut out, operation, true, folder);
+            if is_over {
+                return out;
+            }
             if request.status == RequestStatus::Pending {
                 let outside = (*access == Some(Access::NeverSandboxed))
                     .then_some("! It runs OUTSIDE the sandbox, which does not limit it.");
@@ -1629,13 +1694,22 @@ pub(crate) fn transcript(
                 }
                 let refused = refused.as_ref();
                 if !short {
+                    let chance = if was_open(client, request) {
+                        Chance::Never
+                    } else {
+                        Chance::Unless(refused)
+                    };
                     rows.extend(request_rows(
-                        page, request, state, refused, &known, current, folder,
+                        page, request, state, chance, &known, current, folder,
                     ));
                     if focus == Some(&request.id) {
                         at = Some(start..rows.len());
                     }
-                    rows.extend(resolution_rows(page, state, me, request, current));
+                    if was_open(client, request) {
+                        unanswered_rows(page, &mut rows);
+                    } else {
+                        rows.extend(resolution_rows(page, state, me, request, current));
+                    }
                 }
                 for (spot, lines) in kept {
                     if matches!(spot, Spot::Request(id) if *id == request.id) {

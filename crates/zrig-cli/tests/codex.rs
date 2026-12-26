@@ -210,6 +210,18 @@ impl Place {
     }
 
     /// What it says on standard error.
+    /// What `zrig` shows of a stopped session, without any other option.
+    fn read(&self, folder: &Path) -> String {
+        let mut zrig = Process::new(env!("CARGO_BIN_EXE_zrig"));
+        zrig.current_dir(folder)
+            .env("CODEX_HOME", self.root.join("codex"))
+            .env("XDG_STATE_HOME", self.state.path())
+            .env("LOCALAPPDATA", self.state.path());
+        let done = zrig.output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    }
+
     fn zrig(&self, folder: &Path, arguments: &[&str]) -> String {
         // A file, because on Windows a host holds the pipes of the command that started it.
         let said = self.root.join("said");
@@ -701,6 +713,14 @@ async fn starting_over_names_a_request_that_nobody_answered() {
     view.until("the question", |view, _| asks(view)).await;
     view.leave();
     place.zrig(&project, &["stop"]);
+    let said = place.read(&project);
+    for words in [
+        "zrig wasn't running this session when this was read",
+        "write the file",
+        "This request got no answer before the session stopped.",
+    ] {
+        assert!(said.contains(words), "no {words:?} in: {said}");
+    }
     let said = place.zrig(&project, &new);
     assert!(
         said.contains("in session 1, a request got no answer"),

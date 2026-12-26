@@ -13,14 +13,15 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 use zrig_core::Session;
-use zrig_core::proto::{RunEnd, State};
+use zrig_core::proto::RunEnd;
+use zrig_host::host::{HostError, Stored};
 #[cfg(unix)]
 use zrig_host::left::{Guard, stand_guard};
 use zrig_host::process::{Over, Runs};
 use zrig_host::program::Exactly;
 use zrig_host::service::{self, Error};
 use zrig_host::{demo, host};
-use zrig_store::FsDisk;
+use zrig_store::Copied;
 
 use crate::hold::{self, Again, Hold, Taken};
 use crate::providers;
@@ -147,12 +148,11 @@ pub fn running(directory: &Path) -> io::Result<bool> {
 
 /// What the session in `directory` has stored, if anything. It has no host, and nothing is
 /// changed.
-pub fn look(directory: &Path) -> Result<Option<State>, Box<dyn std::error::Error>> {
-    // Without a lock no host has ever been here, and opening makes one.
-    if !directory.join("lock").exists() {
-        return Ok(None);
+pub fn look(directory: &Path) -> Result<Option<Stored>, HostError> {
+    match Copied::of(directory)? {
+        Some(mut copied) => host::look::<Session, _>(&mut copied),
+        None => Ok(None),
     }
-    Ok(host::look::<Session, _>(&mut FsDisk::open(directory)?)?)
 }
 
 /// The run of a host that goes on without a provider.
@@ -244,10 +244,10 @@ pub fn goes_on(directory: &Path) -> io::Result<bool> {
 /// What to say when a view of the session in `directory` has ended.
 ///
 /// One that is asked to stop does not go on, even if it has not ended yet.
-pub fn left(directory: &Path, goes_on: &str, has_ended: &str) -> String {
+pub fn left<'a>(directory: &Path, goes_on: &str, has_ended: impl FnOnce() -> &'a str) -> String {
     match self::goes_on(directory) {
         Ok(true) => goes_on.into(),
-        Ok(false) => has_ended.into(),
+        Ok(false) => has_ended().into(),
         Err(error) => format!("zrig: cannot tell whether the session goes on: {error}"),
     }
 }
@@ -1000,7 +1000,7 @@ mod tests {
         let (_root, directory) = directory();
         let host = take(&directory).unwrap();
         host.is_ready(true).unwrap();
-        let words = || left(&directory, "goes on", "has ended");
+        let words = || left(&directory, "goes on", || "has ended");
         assert_eq!(words(), "goes on");
         assert_eq!(phone(&directory).unwrap(), Ok(phone_file(&directory)));
         assert!(hold::stop(&directory).unwrap().is_some());

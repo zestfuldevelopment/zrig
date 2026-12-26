@@ -215,7 +215,7 @@ fn demo_left(directory: &Path) -> String {
     background::left(
         directory,
         "zrig: the session goes on. `zrig demo` returns to it; `zrig demo stop` ends its host.",
-        "zrig: the host of this session has ended. `zrig demo` starts it again.",
+        || "zrig: the host of this session has ended. `zrig demo` starts it again.",
     )
 }
 
@@ -223,7 +223,7 @@ fn attached_left(directory: &Path) -> String {
     background::left(
         directory,
         "zrig: the session goes on.",
-        "zrig: the host of this session has ended.",
+        || "zrig: the host of this session has ended.",
     )
 }
 
@@ -257,11 +257,14 @@ fn demo_phone() -> io::Result<()> {
     writeln!(io::stdout(), "{}", file.display())
 }
 
-/// Says what became of the session in this directory, once a view of it has ended.
-type Left = fn(&Path) -> String;
-
-/// `left` is also asked if the view is ended from outside.
-fn attach(directory: &Path, force_plain: bool, here: Here, left: Left) -> io::Result<()> {
+/// `left` says what became of the session in this directory, once a view of it has ended.
+/// It is also asked if the view is ended from outside.
+fn attach(
+    directory: &Path,
+    force_plain: bool,
+    here: Here,
+    left: impl FnOnce(&Path) -> String + Send + 'static,
+) -> io::Result<()> {
     let (mut session, id) = attach::Attached::find(directory)?;
     let directory = directory.to_owned();
     run(&mut session, id, force_plain, here, move || {

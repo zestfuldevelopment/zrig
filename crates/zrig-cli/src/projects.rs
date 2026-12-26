@@ -4,18 +4,21 @@ use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use zrig_core::proto::{RequestStatus, State, TurnOutcome, WithdrawReason};
-use zrig_host::listen::is_inside;
+use zrig_core::proto::{ActorId, SCHEMA, Snapshot, State};
+use zrig_host::host::{HostError, Stored};
+use zrig_host::listen::{LOCAL_DEVICE, is_inside};
 use zrig_host::program::Exactly;
-use zrig_terminal::Here;
+use zrig_store::StoreError;
+use zrig_terminal::{Here, Read};
 
 use crate::background::{NoPhone, Offer, Started, Yes};
 use crate::sessions::{
     About, Found, Mode, Named, OfFolder, Place, Session, Sessions, harmless, has_changed, is_among,
     is_wide, shown,
 };
-use crate::{Go, attach, background, providers};
+use crate::{Go, attach, background, providers, width};
 
 fn refused(words: impl Into<String>) -> io::Error {
     io::Error::other(words.into())
@@ -86,6 +89,7 @@ fn checked(go: &Go) -> io::Result<PathBuf> {
 pub fn go(go: Go, plain: bool) -> io::Result<()> {
     let folder = checked(&go)?;
     let sessions = background::sessions()?;
+    let mut seen = Seen::Nothing;
     // First what has to be asked, and only then anything is written.
     let next = match (sessions.find(&folder)?, &go.provider) {
         (Found::Unreadable(why), _) => {
@@ -96,6 +100,14 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
             keeps_its_provider(&session, go.provider.as_deref())?;
             let joins = background::goes_on(&session.directory)?;
             is_the_newest(joins, &folder, &sessions)?;
+            // Everything else asks for a start. A session that can only be read has none.
+            let only_opens = !go.yes && !go.phone && go.provider.is_none() && go.program.is_none();
+            if only_opens && !is_among(&folder, &sessions) {
+                seen = match read(&session, plain)? {
+                    Some(seen) => seen,
+                    None => return Ok(()),
+                };
+            }
             Next::Open(session)
         }
         (Found::Replaced(session), _) => {
@@ -138,7 +150,78 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
             Next::Make(provider.clone())
         }
     };
-    open(next, go, &folder, plain)
+    open(next, go, &folder, plain, seen)
+}
+
+const MAY_BE_LEFT: &str = "zrig: Something that an earlier run had started may still be running.";
+
+/// What somebody has seen of a stopped session before they are asked to start it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Nothing,
+    All,
+}
+
+/// Shows a session without a host as it was stored. Nothing is started, asked or written.
+/// `None` if that was all that somebody wanted.
+fn read(session: &Session, plain: bool) -> io::Result<Option<Seen>> {
+    if background::running(&session.directory)? {
+        return Ok(Some(Seen::Nothing));
+    }
+    let stored = match background::look(&session.directory) {
+        Ok(Some(stored)) if has_something(&stored.state) => stored,
+        // The last: a host has just been started, and is joined.
+        Ok(_) | Err(HostError::Store(StoreError::InUse(_))) => return Ok(Some(Seen::Nothing)),
+        Err(error) => {
+            let why = match error {
+                HostError::Unreadable(why) => why,
+                other => other.to_string(),
+            };
+            tell(&format!(
+                "zrig: this session can't be shown as it was stored: {why}."
+            ));
+            return Ok(Some(Seen::Nothing));
+        }
+    };
+    if show(stored, &session.about.folder, plain)? {
+        return Ok(Some(Seen::All));
+    }
+    // The start, which would say it, does not come (RIG-LIFE-001, RIG-AUTH-003).
+    if background::may_be_left(&session.directory) {
+        tell(MAY_BE_LEFT);
+    }
+    tell("zrig: nothing was started. Here, `zrig` shows this session again.");
+    Ok(None)
+}
+
+/// Whether there is anything to read, and not just a run that never came to a turn.
+fn has_something(state: &State) -> bool {
+    !(state.items.is_empty() && state.requests.is_empty() && state.turns.is_empty())
+}
+
+/// True if somebody may want to start it again.
+fn show(stored: Stored, folder: &Path, plain: bool) -> io::Result<bool> {
+    let stored = Snapshot {
+        schema: SCHEMA,
+        session: stored.session,
+        attach: 0,
+        cursor: stored.cursor,
+        event: stored.event,
+        state: stored.state,
+    };
+    let me = ActorId::new(LOCAL_DEVICE).expect("the name is valid");
+    let here = Here {
+        folder: Some(folder.to_owned()),
+        ..Here::default()
+    };
+    if !plain && zrig_terminal::can_be_interactive() {
+        return Ok(zrig_terminal::read_stopped(stored, me, here)? == Read::StartAgain);
+    }
+    let mut out = io::stdout().lock();
+    let width = width(out.is_terminal(), crossterm::terminal::size);
+    zrig_terminal::print_stopped(stored, me, here, &mut out, width)?;
+    // Whoever writes it to a file wants this session there once.
+    Ok(somebody_is_there() && out.is_terminal())
 }
 
 /// Makes another session for this folder, which is then the current one.
@@ -199,7 +282,13 @@ pub fn new(go: Go, plain: bool) -> io::Result<()> {
         next.number,
         name(&folder)
     ));
-    open(Next::Another(before, next), go, &folder, plain)
+    open(
+        Next::Another(before, next),
+        go,
+        &folder,
+        plain,
+        Seen::Nothing,
+    )
 }
 
 /// What a person may still expect of a session that is about to become an older one.
@@ -207,7 +296,7 @@ fn left_behind(session: &Session) -> Vec<String> {
     let number = session.about.number;
     let mut words: Vec<String> = still_running(session).into_iter().collect();
     let state = match background::look(&session.directory) {
-        Ok(state) => state.unwrap_or_default(),
+        Ok(stored) => stored.map(|it| it.state).unwrap_or_default(),
         Err(why) => {
             words.push(format!(
                 "it is not known whether a request in session {number} was left without an \
@@ -252,29 +341,15 @@ fn still_running(session: &Session) -> Option<String> {
     }
 }
 
-/// How many requests the last run left open. A host that stopped has withdrawn them, and
-/// one that was killed could not. A provider that is stopped can still close its own just
-/// before it exits. Its turn is lost all the same.
+/// How many requests the last run left without an answer.
 fn unanswered(state: &State) -> usize {
-    let last = state.run.as_ref().map(|run| run.id);
-    let open = state.requests.iter().filter(|it| {
-        let mut turns = state.turns.iter();
-        let turn = turns.find(|turn| Some(&turn.id) == it.turn.as_ref());
-        let was_open = match (&it.status, &it.reason) {
-            (RequestStatus::Pending, _)
-            | (RequestStatus::Withdrawn, Some(WithdrawReason::RunEnded)) => true,
-            (RequestStatus::Withdrawn, Some(WithdrawReason::Provider)) => {
-                turn.is_some_and(|turn| turn.outcome == Some(TurnOutcome::Lost))
-            }
-            _ => false,
-        };
-        was_open && turn.is_none_or(|turn| Some(turn.run) == last)
-    });
-    open.count()
+    let open = state.requests.iter();
+    open.filter(|it| zrig_terminal::was_unanswered(state, it))
+        .count()
 }
 
 /// Asks what has to be asked, starts the session's host if there is none, and shows it.
-fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
+fn open(next: Next, go: Go, folder: &Path, plain: bool, seen: Seen) -> io::Result<()> {
     let sessions = background::sessions()?;
     // An earlier zrig made one here. It can be read, and nothing of the provider starts.
     let only_read = is_among(folder, &sessions);
@@ -341,10 +416,9 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
     // No host goes on that could tell about the run before this one.
     if let Next::Open(session) | Next::Take(session) = &next
         && !runs
-        && !only_read
         && background::may_be_left(&session.directory)
     {
-        tell("zrig: Something that an earlier run had started may still be running.");
+        tell(MAY_BE_LEFT);
     }
     let is_anothers = match (&next, &ended) {
         (_, Some(ended)) => ended.is_of_another_zrig,
@@ -424,7 +498,7 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         // No provider starts, so there is nothing to agree to.
         yes = (!runs).then(|| Yes(offer.clone()));
     } else if is_start && yes.is_none() {
-        yes = Some(has_read(offer.clone(), stops)?);
+        yes = Some(has_read(offer.clone(), stops, seen)?);
     }
     // Another window may have started the host while this one waited. If it has changed the
     // session, the host that is started or joined below serves something else.
@@ -526,7 +600,11 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         yes = Some(if go.yes || only_read {
             Yes(offer)
         } else {
-            has_read(offer, || background::stops(&session.directory))?
+            has_read(
+                offer,
+                || background::stops(&session.directory),
+                Seen::Nothing,
+            )?
         });
         runs = false;
     };
@@ -545,22 +623,40 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         start_over: (!only_read).then(|| ("zrig stop".into(), "zrig".into())),
         folder: Some(session.about.folder.clone()),
     };
-    attach(&session.directory, plain, here, left)?;
+    let after = move |directory: &Path| left(directory, only_read);
+    attach(&session.directory, plain, here, after)?;
     // Without it, the session can still be read. The view has said why nothing runs.
     if let Some(why) = missing.filter(|_| !runs) {
         tell(&format!("zrig: {why}"));
     }
     // To standard error, so that redirected output holds only the session.
-    tell(&left(&session.directory));
+    tell(&left(&session.directory, only_read));
     Ok(())
 }
 
-fn left(directory: &Path) -> String {
+fn left(directory: &Path, only_read: bool) -> String {
     background::left(
         directory,
         "zrig: the session goes on. Here, `zrig` returns to it and `zrig stop` ends its host.",
-        "zrig: the host of this session has ended. Here, `zrig` starts it again.",
+        || stopped(directory, only_read),
     )
+}
+
+/// What `zrig` does next in the folder of a session whose host has ended: it shows a session
+/// that has something to read, and starts one that has nothing. Where no provider may work,
+/// it only shows it. A host that was asked to stop may still hold the session, and then
+/// nothing is said of what comes next.
+fn stopped(session: &Path, only_read: bool) -> &'static str {
+    if only_read {
+        return "zrig: this session has stopped. Here, `zrig` shows it.";
+    }
+    match background::look(session) {
+        Ok(Some(stored)) if has_something(&stored.state) => {
+            "zrig: this session has stopped. Here, `zrig` shows it, and can start it again."
+        }
+        Ok(_) => "zrig: this session has stopped. Here, `zrig` starts it again.",
+        Err(_) => "zrig: this session has stopped.",
+    }
 }
 
 /// What `zrig` does once everything is asked.
@@ -828,6 +924,9 @@ fn not_by_accident(folder: &Path) -> io::Result<()> {
     agreed(&question)
 }
 
+/// How long nothing may be typed before a question that follows a view.
+const QUIET: Duration = Duration::from_millis(500);
+
 /// Whether a question can be read and answered.
 fn somebody_is_there() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
@@ -837,14 +936,27 @@ fn somebody_is_there() -> bool {
 /// nothing of it runs, and nothing is written.
 ///
 /// `stops` counts the stops. Any after the answer means the start as well.
-fn has_read(mut offer: Offer, stops: impl FnOnce() -> io::Result<u64>) -> io::Result<Yes> {
+fn has_read(
+    mut offer: Offer,
+    stops: impl FnOnce() -> io::Result<u64>,
+    seen: Seen,
+) -> io::Result<Yes> {
     if !somebody_is_there() {
         return Err(refused(
             "a provider starts only after somebody has read this at a terminal and pressed \
              Enter. In a script, --yes replaces that",
         ));
     }
-    eprint!("zrig: Press Enter to go on, or Ctrl-C to leave: ");
+    let mut to = "go on".to_owned();
+    if seen == Seen::All {
+        tell("zrig: A new start doesn't know this conversation.");
+        to = format!("start {} again", providers::name(&offer.about.provider));
+        // The Enter that has led here may have been pressed twice.
+        if !zrig_terminal::forget_typed(QUIET)? {
+            return Err(refused("nothing was started or changed"));
+        }
+    }
+    eprint!("zrig: Press Enter to {to}, or Ctrl-C to leave: ");
     io::stderr().flush()?;
     let mut answer = String::new();
     let read = io::stdin().lock().read_line(&mut answer)?;
@@ -1062,6 +1174,13 @@ pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
         (false, false) => "no host is running",
     };
     writeln!(io::stdout(), "zrig: {words}")?;
+    // Said where `zrig` alone shows what was just stopped.
+    if has_run
+        && folder.is_none()
+        && let Ok(Found::Session(session)) = sessions.find(&whole)
+    {
+        tell(stopped(&session.directory, is_among(&whole, &sessions)));
+    }
     for it in &unreadable {
         eprintln!("zrig: a session of this folder can't be read. {}", it.why);
     }
@@ -1261,6 +1380,21 @@ pub fn move_here(old: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RIG-SES-001: a host that is stopping still holds the session, so what `zrig` will
+    /// find there is not known yet.
+    #[test]
+    fn nothing_is_promised_of_a_session_that_cannot_be_read() {
+        let (_root, directory) = crate::hold::tests::directory();
+        let held = zrig_store::FsDisk::open(&directory).unwrap();
+        assert_eq!(
+            stopped(&directory, false),
+            "zrig: this session has stopped."
+        );
+        drop(held);
+        let empty = "zrig: this session has stopped. Here, `zrig` starts it again.";
+        assert_eq!(stopped(&directory, false), empty);
+    }
 
     /// RIG-SES-001: after a stop they are withdrawn, and after a kill they are not.
     #[test]

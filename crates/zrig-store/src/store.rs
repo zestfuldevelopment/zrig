@@ -104,6 +104,8 @@ pub struct Record {
 #[derive(Debug)]
 pub struct Recovery {
     pub status: Status,
+    /// Of what is stored now. `None` if nothing says it, as in a new session.
+    pub incarnation: Option<Incarnation>,
     pub snapshot: Option<Snapshot>,
     /// Records after the snapshot, with consecutive indexes.
     pub records: Vec<Record>,
@@ -132,6 +134,16 @@ fn log_name(first: u64) -> String {
 
 fn snap_name(index: u64) -> String {
     format!("snap-{index:020}")
+}
+
+/// Whether a file with this name belongs to the store, and not to somebody else who keeps
+/// files in the same directory.
+pub(crate) fn is_stored(name: &str) -> bool {
+    let name = [name.to_owned()];
+    name[0] == MARK
+        || ["log-", "snap-"]
+            .iter()
+            .any(|it| !indexes(&name, it).is_empty())
 }
 
 fn indexes(names: &[String], prefix: &str) -> Vec<u64> {
@@ -337,10 +349,14 @@ pub fn read<D: Disk>(disk: &mut D) -> Result<Recovery, StoreError> {
     let found = Found::read(disk)?;
     let status = found.status();
     let Found {
-        snapshot, records, ..
+        incarnation,
+        snapshot,
+        records,
+        ..
     } = found;
     Ok(Recovery {
         status,
+        incarnation,
         snapshot,
         records,
         set_aside: Vec::new(),
@@ -434,10 +450,12 @@ impl<D: Disk> Store<D> {
         let Found {
             snapshot, records, ..
         } = found;
+        let incarnation = Some(store.incarnation);
         Ok((
             store,
             Recovery {
                 status,
+                incarnation,
                 snapshot,
                 records,
                 set_aside,
