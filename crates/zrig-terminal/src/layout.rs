@@ -7,18 +7,26 @@
 //! cannot wrap. We wrap it ourselves and never leave that to the terminal.
 
 use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
 use zrig_core::proto::*;
 use zrig_core::{ResyncReason, Sync, is_understood, offered, tools_may_run};
 
+use crate::answered;
 use crate::client::Client;
+use crate::paths;
+use crate::restart;
 use crate::text::{self, Measure, clip, width, wrap};
+use crate::unknown;
+use crate::usage;
 
 pub const GUTTER: &str = "│ ";
 pub const MIN_WIDTH: usize = 24;
 
 /// Cap on a quoted identifier or name inside our own line.
-const NAME_WIDTH: usize = 48;
+pub(crate) const NAME_WIDTH: usize = 48;
+/// Columns a long folder needs to stay on the top line.
+const FOLDER_WIDTH: usize = 16;
 /// Kinds of unsupported event listed before the rest are only counted.
 const UNSUPPORTED_SHOWN: usize = 3;
 
@@ -112,6 +120,10 @@ fn is_rtl(c: char) -> bool {
         | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}')
 }
 
+/// Why nobody can answer a question of a turn that was interrupted. The turn may still
+/// run, so this does not say that it has stopped.
+const ASKED_TO_STOP: &str = "someone asked to stop the turn";
+
 pub(crate) fn reason_words(reason: &Reason) -> String {
     let words = match reason {
         Reason::NotAdmitted => "this device has no access",
@@ -128,7 +140,7 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
         Reason::Busy => "a turn is active",
         Reason::Unsupported => "not supported by this provider",
         Reason::UnknownTurn => "no such turn",
-        Reason::Interrupted => "the turn was interrupted",
+        Reason::Interrupted => ASKED_TO_STOP,
         Reason::TurnEnded => "the turn has ended",
         Reason::AlreadyRequested => "already requested",
         Reason::UnknownRequest => "no such request",
@@ -155,6 +167,26 @@ pub(crate) fn actor_name(state: &State, me: Option<&ActorId>, id: &ActorId) -> S
     }
     let label = state.actors.iter().find(|a| a.id == *id);
     text::quoted(label.map_or(id.as_str(), |a| &a.label), 24)
+}
+
+/// The sentence that can stand for an answered approval's card, and the tool that it is
+/// about ([`answered::settled`]).
+pub(crate) fn short_answer<'a>(
+    state: &State,
+    me: Option<&ActorId>,
+    request: &'a Request,
+) -> Option<(&'a ItemId, String)> {
+    if let Some((item, refusal)) = answered::refused(state, request) {
+        return Some((item, refusal.words()));
+    }
+    let (item, said) = answered::settled(state, request)?;
+    let by = &request.decision.as_ref()?.by;
+    let who = if me == Some(by) {
+        "You".to_string()
+    } else {
+        actor_name(state, me, by)
+    };
+    Some((item, said.words(&who)))
 }
 
 /// Requests still waiting, oldest first.
@@ -184,7 +216,7 @@ pub(crate) fn status_line(
     cursor: Option<&Cursor>,
     session: &SessionId,
     details: bool,
-) -> Row {
+) -> Vec<Row> {
     let Some(sync) = sync else {
         let mut out = Vec::new();
         page.line(
@@ -192,7 +224,7 @@ pub(crate) fn status_line(
             Style::Chrome,
             "zrig · connecting to the session host",
         );
-        return out.remove(0);
+        return out;
     };
     let link = match sync {
         Sync::Live => "connected",
@@ -235,9 +267,37 @@ pub(crate) fn status_line(
     if let Some(run) = &state.run {
         words.push_str(&format!(" · {}", text::quoted(&run.label, 32)));
     }
+    // Last, and cut at the front to what is left, so that the folder's own name stays.
+    // With too little left it has a row to itself.
+    let mut below = None;
+    if let Some(folder) = folder(state) {
+        let wide = |text: &str| width(text, page.measure);
+        let room = page.width.saturating_sub(wide(&words) + wide(" · ‹›"));
+        if room >= FOLDER_WIDTH || wide(&text::inline(folder)) <= room {
+            let folder = text::quoted_end(folder, room, page.measure);
+            words.push_str(&format!(" · {folder}"));
+        } else {
+            below = Some(folder_line(page, folder));
+        }
+    }
     let mut out = Vec::new();
     page.line(&mut out, Style::Chrome, &words);
-    out.remove(0)
+    if let Some(below) = below {
+        page.line(&mut out, Style::Chrome, &below);
+    }
+    out
+}
+
+/// Where the latest run works, if it says.
+pub(crate) fn folder(state: &State) -> Option<&str> {
+    let folder = state.run.as_ref()?.directory.as_deref()?;
+    (!folder.is_empty()).then_some(folder)
+}
+
+/// The folder on a row of its own.
+pub(crate) fn folder_line(page: Page, folder: &str) -> String {
+    let room = page.width.saturating_sub(width("  in ‹›", page.measure));
+    format!("  in {}", text::quoted_end(folder, room, page.measure))
 }
 
 fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
@@ -289,12 +349,25 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
     }
 }
 
+/// What an interrupt is called where it is offered. If nobody has seen this version of the
+/// provider stop, that stands next to it, because it is only an attempt then (RIG-PRV-004).
+pub(crate) fn interrupt_word(state: &State) -> &'static str {
+    let run = state.run.as_ref();
+    match run.and_then(|run| run.capabilities.get("interrupt")) {
+        Some(Support::Supported) => "interrupt",
+        _ => "interrupt (unchecked)",
+    }
+}
+
 /// What the program that opens a view knows about where it is.
 #[derive(Clone, Debug, Default)]
 pub struct Here {
     /// The commands that end this host and start another: stop, then start.
     /// Without them, no view says how to start over.
     pub start_over: Option<(String, String)>,
+    /// The session's folder on this machine, with links resolved. Paths inside it are
+    /// shown from there on; without it every path is shown whole.
+    pub folder: Option<PathBuf>,
 }
 
 impl Here {
@@ -314,17 +387,51 @@ impl Here {
              know this conversation."
         ))
     }
+
+    /// The way out when a turn goes on. What the provider started may outlive it.
+    fn way_to_end(&self) -> Option<String> {
+        let (stop, _) = self.start_over.as_ref()?;
+        Some(format!(
+            "If `zrig` started this host, you can end it: leave, then run `{}`. Commands that \
+             are running may go on. A new start doesn't know this conversation.",
+            text::inline(stop)
+        ))
+    }
+}
+
+/// What this view offers now, so that a banner advises nothing that would be refused.
+#[derive(Clone, Copy)]
+pub(crate) struct Can {
+    /// A message can be sent.
+    pub(crate) send: bool,
+    /// How to ask the turn to stop once more, if that is offered.
+    pub(crate) again: Option<&'static str>,
+    /// The view says by itself that no sandbox is known of, so the banners leave it out.
+    pub(crate) says_unknown_sandbox: bool,
+}
+
+impl Can {
+    /// `again` is what this mode says about another interrupt.
+    pub(crate) fn of(client: &Client, again: &'static str) -> Self {
+        let offered = client.offered();
+        let interrupt = |action: &Action| matches!(action, Action::Interrupt { .. });
+        Self {
+            send: offered.contains(&Action::Submit),
+            again: offered.iter().any(interrupt).then_some(again),
+            says_unknown_sandbox: false,
+        }
+    }
 }
 
 /// The state of the provider run and of the latest turn, where it is not the
-/// normal course of things. `can_send` is whether a message is offered now.
+/// normal course of things.
 fn run_banners(
     page: Page,
     out: &mut Vec<Row>,
     here: &Here,
     state: &State,
     current: bool,
-    can_send: bool,
+    can: Can,
 ) {
     if let Some(run) = &state.run {
         match run.status {
@@ -388,21 +495,42 @@ fn run_banners(
                 ),
             }
         }
+        // Also once the run has ended: it is how the session is kept.
+        out.extend(mode_rows(page, state));
         if run.status != RunStatus::Ended {
-            if let Some(words) = sandbox_words(run.sandbox.as_ref()) {
+            let said =
+                run.sandbox.is_some() || (unknown_sandbox(state) && !can.says_unknown_sandbox);
+            if let Some(words) = sandbox_words(run.sandbox.as_ref()).filter(|_| said) {
                 page.say(out, Style::Alert, words);
             }
             untested_rows(page, out, run.provider.as_ref());
         }
     }
+    turn_rows(page, out, here, state, current, can);
+}
+
+/// What is to be said of the latest turn: how it ended, and what became of the attempts
+/// to stop it.
+pub(crate) fn turn_rows(
+    page: Page,
+    out: &mut Vec<Row>,
+    here: &Here,
+    state: &State,
+    current: bool,
+    can: Can,
+) {
     let Some(turn) = state.turns.last() else {
         return;
     };
     match turn.outcome {
         Some(TurnOutcome::Failed) => page.say(out, Style::Alert, "! The turn failed."),
+        Some(TurnOutcome::Lost) if restart::forgotten(state, turn) => {
+            let words = format!("! {}", restart::lost_turn(state, can.send));
+            page.say(out, Style::Alert, &words);
+        }
         Some(TurnOutcome::Lost) => {
             // A message is not asked for while it would be refused.
-            let again = if can_send {
+            let again = if can.send {
                 ", then send your message again"
             } else {
                 ""
@@ -419,9 +547,27 @@ fn run_banners(
     {
         page.quote(out, "  ", &text::lines(detail), true);
     }
+    interrupt_rows(page, out, here, state, turn, current, can.again);
+}
+
+/// What became of the attempts to stop this turn. While it has not ended, that comes
+/// first, because an answer of the provider does not say that it has stopped anything.
+/// `again` says how to try once more, if that is offered now.
+fn interrupt_rows(
+    page: Page,
+    out: &mut Vec<Row>,
+    here: &Here,
+    state: &State,
+    turn: &Turn,
+    current: bool,
+    again: Option<&str>,
+) {
     let Some((interrupt, earlier)) = turn.interrupts.split_last() else {
         return;
     };
+    let dispatch = interrupt.dispatch.as_ref();
+    let status = dispatch.map(|dispatch| dispatch.status);
+    let refused = status == Some(DispatchStatus::Refused);
     let after = match turn.outcome {
         None => tense(current, "the turn has not ended", "the turn had not ended"),
         Some(TurnOutcome::Interrupted) if tools_may_run(state, &turn.id) => tense(
@@ -434,7 +580,31 @@ fn run_banners(
         Some(TurnOutcome::Failed) => "the turn failed",
         Some(TurnOutcome::Lost) => "the turn was lost",
     };
-    let words = match interrupt.dispatch.as_ref().map(|d| d.status) {
+    let goes_on = turn.outcome.is_none() && interrupt.delayed && !refused;
+    let words = match status {
+        _ if goes_on => {
+            let runs = tense(
+                current,
+                "The turn is still running.",
+                "The turn was still running.",
+            );
+            let answer = match status {
+                Some(DispatchStatus::Acknowledged) => tense(
+                    current,
+                    "The provider acknowledged the interrupt, but has not ended the turn.",
+                    "The provider acknowledged the interrupt, but had not ended the turn.",
+                ),
+                Some(DispatchStatus::Unresolved) => {
+                    "It is not known whether the provider got the interrupt."
+                }
+                _ => tense(
+                    current,
+                    "The provider has not acknowledged the interrupt.",
+                    "The provider had not acknowledged the interrupt.",
+                ),
+            };
+            format!("! {runs} {answer}")
+        }
         None | Some(DispatchStatus::Pending | DispatchStatus::Sent | DispatchStatus::Closed) => {
             format!("! Interrupt requested, not acknowledged; {after}.")
         }
@@ -447,28 +617,88 @@ fn run_banners(
         }
     };
     page.say(out, Style::Alert, &words);
-    // The numbers would not count an attempt after which the turn went on.
-    if !earlier.is_empty() && !earlier.iter().any(|attempt| attempt.delayed) {
-        let count = |status| {
-            let with = |i: &&InterruptState| i.dispatch.as_ref().map(|d| d.status) == Some(status);
-            earlier.iter().filter(with).count()
+    if refused && let Some(detail) = dispatch.and_then(|dispatch| dispatch.detail.as_ref()) {
+        page.quote(out, "  ", &text::lines(detail), true);
+    }
+    if !earlier.is_empty() {
+        let kinds = ["not acknowledged", "acknowledged", "refused", "unresolved"];
+        let kind = |attempt: &InterruptState| match attempt.dispatch.as_ref().map(|d| d.status) {
+            None
+            | Some(DispatchStatus::Pending | DispatchStatus::Sent | DispatchStatus::Closed) => 0,
+            Some(DispatchStatus::Acknowledged) => 1,
+            Some(DispatchStatus::Refused) => 2,
+            Some(DispatchStatus::Unresolved) => 3,
         };
-        page.say(
-            out,
-            Style::Alert,
-            &format!(
-                "  Earlier attempts: {} refused, {} unresolved.",
-                count(DispatchStatus::Refused),
-                count(DispatchStatus::Unresolved)
-            ),
-        );
+        let count = |of| earlier.iter().filter(|attempt| kind(attempt) == of).count();
+        let told = kinds.iter().enumerate().map(|(of, name)| (count(of), name));
+        let told: Vec<_> = told
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, name)| format!("{count} {name}"))
+            .collect();
+        let words = format!("  Earlier attempts: {}.", told.join(", "));
+        page.say(out, Style::Alert, &words);
+    }
+    // While an attempt may still work, there is nothing to do yet.
+    let failed = refused || status == Some(DispatchStatus::Unresolved);
+    if current && turn.outcome.is_none() && (goes_on || failed) {
+        let ways = [again.map(str::to_owned), here.way_to_end()];
+        let ways = ways.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        if !ways.is_empty() {
+            page.say(out, Style::Alert, &format!("  {ways}"));
+        }
     }
 }
 
-/// Said wherever something could be allowed while nothing confines it.
+/// The rows of the line that says in what mode the latest run was started.
+pub(crate) fn mode_rows(page: Page, state: &State) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if let Some(run) = &state.run {
+        let (style, words) = mode_words(run.mode.as_ref());
+        page.say(&mut rows, style, &words);
+    }
+    rows
+}
+
+/// What the latest run's mode says about how much it does unasked (RIG-AUTH-003). The words
+/// are the phone's, and are kept in `fixtures/text/mode.json`. A line is marked as a warning
+/// unless the mode is one that asks before it edits and adds nothing to read.
+fn mode_words(mode: Option<&RunMode>) -> (Style, String) {
+    let words = match mode {
+        Some(RunMode::Edits) => return (Style::Chrome, "Asks before edits, except what your own rules or hooks allow.".into()),
+        Some(RunMode::ReadsAndEdits) => {
+            "! Reads files by itself, also outside the project. Asks before edits, except what your own rules or hooks allow.".into()
+        }
+        Some(RunMode::Sandbox) => {
+            "! Edits files and runs commands in its sandbox without asking.".into()
+        }
+        Some(RunMode::Other(word)) => format!(
+            "! The mode {} isn't known to this version of zrig.",
+            text::quoted(word, 48)
+        ),
+        None => "! This session doesn't say which mode it runs in.".into(),
+    };
+    (Style::Alert, words)
+}
+
+const UNKNOWN_SANDBOX: &str = "! It is not known whether the provider has a sandbox.";
+
+/// Whether the session has to say that no sandbox is known of. A run that is still
+/// starting has had no chance to say.
+pub(crate) fn unknown_sandbox(state: &State) -> bool {
+    let ready = |run: &Run| run.status == RunStatus::Ready && run.sandbox.is_none();
+    state.run.as_ref().is_some_and(ready)
+}
+
+pub(crate) fn unknown_sandbox_rows(page: Page, out: &mut Vec<Row>) {
+    page.say(out, Style::Alert, UNKNOWN_SANDBOX);
+}
+
+/// Said wherever something could be allowed while nothing confines it, or nothing says
+/// whether anything does.
 fn sandbox_words(sandbox: Option<&Sandbox>) -> Option<&'static str> {
     match sandbox {
-        None | Some(Sandbox::Active) => None,
+        None => Some(UNKNOWN_SANDBOX),
+        Some(Sandbox::Active) => None,
         Some(Sandbox::Inactive) => {
             Some("! NO SANDBOX: whatever is allowed runs with your own access.")
         }
@@ -547,23 +777,17 @@ pub(crate) fn state_banners(
     here: &Here,
     state: &State,
     sync: &Sync,
-    can_send: bool,
+    can: Can,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     sync_banner(page, &mut out, sync, received(state));
-    run_banners(page, &mut out, here, state, *sync == Sync::Live, can_send);
+    run_banners(page, &mut out, here, state, *sync == Sync::Live, can);
     unresolved_banner(page, &mut out, state);
     out
 }
 
-pub(crate) fn banners(
-    page: Page,
-    here: &Here,
-    state: &State,
-    sync: &Sync,
-    can_send: bool,
-) -> Vec<Row> {
-    let mut out = state_banners(page, here, state, sync, can_send);
+pub(crate) fn banners(page: Page, here: &Here, state: &State, sync: &Sync, can: Can) -> Vec<Row> {
+    let mut out = state_banners(page, here, state, sync, can);
     // A kind that blocks actions is never the one left out.
     let mut kinds: Vec<&Unsupported> = state.unsupported.iter().collect();
     kinds.sort_by_key(|u| u.skippable);
@@ -583,20 +807,26 @@ pub(crate) fn banners(
 
 /// What a tool does or asks to do. With `exact`, every byte is shown, and where
 /// a terminal could reorder some of them, shown again in the order stored.
-pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operation, exact: bool) {
+pub(crate) fn operation_rows(
+    page: Page,
+    out: &mut Vec<Row>,
+    operation: &Operation,
+    exact: bool,
+    folder: Option<&Path>,
+) {
     if !exact {
-        return operation_as(page, out, operation, Shown::ToRead);
+        return operation_as(page, out, operation, Shown::ToRead, folder);
     }
-    operation_as(page, out, operation, Shown::Exactly);
+    operation_as(page, out, operation, Shown::Exactly, folder);
     if may_be_reordered(operation) {
         let why = "! Some terminals reorder these letters. In the order that runs:";
         page.say(out, Style::Alert, why);
-        operation_as(page, out, operation, Shown::InStoredOrder);
+        operation_as(page, out, operation, Shown::InStoredOrder, folder);
     }
 }
 
 /// Whether any part of `operation` holds a character that a terminal may move.
-fn may_be_reordered(operation: &Operation) -> bool {
+pub(crate) fn may_be_reordered(operation: &Operation) -> bool {
     let holds = |value: &str| value.chars().any(text::reorders);
     match operation {
         Operation::Command { command, directory } => {
@@ -619,7 +849,13 @@ enum Shown {
     InStoredOrder,
 }
 
-fn operation_as(page: Page, out: &mut Vec<Row>, operation: &Operation, shown: Shown) {
+fn operation_as(
+    page: Page,
+    out: &mut Vec<Row>,
+    operation: &Operation,
+    shown: Shown,
+    folder: Option<&Path>,
+) {
     let exact = shown != Shown::ToRead;
     let show = |out: &mut Vec<Row>, value: &str| match shown {
         Shown::ToRead => page.quote(out, "  ", &text::lines(value), false),
@@ -633,8 +869,12 @@ fn operation_as(page: Page, out: &mut Vec<Row>, operation: &Operation, shown: Sh
             page.say(out, Style::Chrome, "command:");
             show(out, command);
             if let Some(directory) = directory {
-                page.say(out, Style::Chrome, "in directory:");
-                show(out, directory);
+                if paths::is_folder(folder, directory) {
+                    page.say(out, Style::Chrome, "in the session's folder.");
+                } else {
+                    page.say(out, Style::Chrome, "in directory:");
+                    show(out, &paths::shown(folder, directory));
+                }
             }
         }
         Operation::FileChange { changes } => {
@@ -647,10 +887,10 @@ fn operation_as(page: Page, out: &mut Vec<Row>, operation: &Operation, shown: Sh
                     let kind = text::quoted(&change.change, 16);
                     page.line(out, Style::Chrome, &format!("file change {kind}:"));
                 }
-                show(out, &change.path);
+                show(out, &paths::shown(folder, &change.path));
                 if let Some(to) = &change.moved_to {
                     page.say(out, Style::Chrome, "moved to:");
-                    show(out, to);
+                    show(out, &paths::shown(folder, to));
                 }
                 page.say(out, Style::Chrome, "diff:");
                 show(out, &change.diff);
@@ -694,6 +934,7 @@ pub(crate) fn request_rows(
     refused: Option<&Reason>,
     known: &str,
     current: bool,
+    folder: Option<&Path>,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     let kind = match (&request.ask, request.status) {
@@ -730,12 +971,17 @@ pub(crate) fn request_rows(
                 page.say(&mut out, Style::Chrome, "the provider's reason:");
                 page.quote(&mut out, "", &text::lines(reason), true);
             }
-            operation_rows(page, &mut out, operation, true);
+            operation_rows(page, &mut out, operation, true, folder);
             if request.status == RequestStatus::Pending {
                 let outside = (*access == Some(Access::NeverSandboxed))
                     .then_some("! It runs OUTSIDE the sandbox, which does not limit it.");
-                if let Some(words) = sandbox_words(run.and_then(|r| r.sandbox.as_ref())).or(outside)
-                {
+                let sandbox = run.and_then(|r| r.sandbox.as_ref());
+                // Outside the sandbox, it does not matter whether there is one.
+                let words = match sandbox {
+                    None => outside.or_else(|| sandbox_words(sandbox)),
+                    Some(_) => sandbox_words(sandbox).or(outside),
+                };
+                if let Some(words) = words {
                     page.say(&mut out, Style::Alert, words);
                 }
             }
@@ -782,7 +1028,7 @@ pub(crate) fn request_rows(
 }
 
 /// The run that asked, where the state can tell: it holds the current run only.
-fn asking_run<'a>(state: &'a State, request: &Request) -> Option<&'a Run> {
+pub(crate) fn asking_run<'a>(state: &'a State, request: &Request) -> Option<&'a Run> {
     let run = state.run.as_ref()?;
     // What still waits is the current run's.
     let of_it = request.status == RequestStatus::Pending
@@ -832,7 +1078,7 @@ fn unknown_access_rows(page: Page, out: &mut Vec<Row>, run: Option<&Run>) {
 }
 
 /// Whether this version was tested on this host.
-fn is_tested(provider: &RunProvider) -> bool {
+pub(crate) fn is_tested(provider: &RunProvider) -> bool {
     let tested =
         |t: &Tested| Some(&t.version) == provider.version.as_ref() && t.host == provider.host;
     provider.tested.iter().any(tested)
@@ -926,6 +1172,11 @@ pub(crate) fn option_rows(
     let gap = if ours.is_empty() { "" } else { " " };
     let head = format!("{mark} [{number}]{gap}{ours}");
     let label = text::inline(label);
+    // A label that only repeats our words is said once.
+    let ours = ours.trim_start_matches('(').trim_end_matches(')');
+    if !ours.is_empty() && label.trim().eq_ignore_ascii_case(ours) {
+        return page.say(out, style, &head);
+    }
     let one = format!("{head} ‹{label}›");
     if width(&one, page.measure) <= page.width {
         out.push(Row { style, text: one });
@@ -1025,7 +1276,7 @@ pub(crate) fn resolution_rows(
                 "withdrawn without an answer"
             };
             let why = match &request.reason {
-                Some(WithdrawReason::Interrupted) => "the turn was interrupted".to_string(),
+                Some(WithdrawReason::Interrupted) => ASKED_TO_STOP.to_string(),
                 Some(WithdrawReason::TurnEnded) => "the turn ended".to_string(),
                 Some(WithdrawReason::Provider) => "the provider closed it".to_string(),
                 Some(WithdrawReason::RunEnded) => "the provider run ended".to_string(),
@@ -1115,6 +1366,16 @@ pub(crate) fn text_status(item: &Item) -> Option<Cow<'static, str>> {
     }
 }
 
+/// Whether this is a message that was never marked as ended although its turn has ended, so
+/// that no more of it will come. A tool can go on past its turn.
+pub(crate) fn left_open(state: &State, item: &Item) -> bool {
+    let over = |t: &Turn| Some(&t.id) == item.turn.as_ref() && t.outcome.is_some();
+    item.kind != ItemKind::Tool && item.outcome.is_none() && state.turns.iter().any(over)
+}
+
+/// What is said of such a message.
+pub(crate) const CUT_OFF_HERE: &str = "cut off here";
+
 /// The name shown on a tool's line: its own, quoted, or what sort it is.
 pub(crate) fn tool_name(item: &Item) -> String {
     match &item.operation {
@@ -1163,9 +1424,15 @@ fn item_rows(
     item: &Item,
     details: bool,
     current: bool,
+    folder: Option<&Path>,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     let empty = |l: &[String]| l.iter().all(String::is_empty);
+    // Where no card shows the command, its line here does, all of it.
+    let whole = state
+        .requests
+        .iter()
+        .any(|r| answered::refused(state, r).is_some_and(|(id, _)| *id == item.id));
     if item.kind == ItemKind::Tool {
         // The status is ours and comes first, so a name cannot displace it.
         let exit = item
@@ -1183,7 +1450,7 @@ fn item_rows(
         let output = text::lines(&item.text);
         if details {
             if let Some(operation) = &item.operation {
-                operation_rows(page, &mut out, operation, false);
+                operation_rows(page, &mut out, operation, false, None);
             }
             if !empty(&output) {
                 page.say(&mut out, Style::Chrome, "output:");
@@ -1196,11 +1463,20 @@ fn item_rows(
                 Some(Operation::FileChange { changes }) => changes.first().map_or("", |c| &c.path),
                 None => "",
             };
-            let first = clip(&text::lines(first)[0], page.width.saturating_sub(8));
-            page.quote(&mut out, "  ", &[first], false);
+            let first = match &item.operation {
+                Some(Operation::FileChange { .. }) => paths::shown(folder, first),
+                _ => first.into(),
+            };
+            if whole {
+                page.quote(&mut out, "  ", &text::lines(&first), false);
+            } else {
+                let first = clip(&text::lines(&first)[0], page.width.saturating_sub(8));
+                page.quote(&mut out, "  ", &[first], false);
+            }
             if let Some(Operation::FileChange { changes }) = &item.operation {
                 if let Some(to) = changes.first().and_then(|c| c.moved_to.as_ref()) {
-                    let to = clip(&text::lines(to)[0], page.width.saturating_sub(8));
+                    let to = paths::shown(folder, to);
+                    let to = clip(&text::lines(&to)[0], page.width.saturating_sub(8));
                     page.say(&mut out, Style::Chrome, "moved to:");
                     page.quote(&mut out, "  ", &[to], false);
                 }
@@ -1218,8 +1494,12 @@ fn item_rows(
         return out;
     }
 
-    let more = if item.outcome.is_none() {
+    let left = left_open(state, item);
+    let streaming = item.outcome.is_none() && !left;
+    let more = if streaming {
         tense(current, " (streaming)", " (was streaming)").to_string()
+    } else if left {
+        format!(" ({CUT_OFF_HERE})")
     } else {
         text_status(item).map_or_else(String::new, |words| format!(" ({words})"))
     };
@@ -1228,7 +1508,7 @@ fn item_rows(
         Style::Chrome,
         &format!("{}{more}:", item_heading(state, me, item)),
     );
-    let lines = if item.outcome.is_none() {
+    let lines = if streaming {
         text::streaming_lines(&item.text).0
     } else {
         text::lines(&item.text)
@@ -1252,6 +1532,8 @@ fn item_rows(
 pub(crate) enum Entry<'a> {
     Item(&'a Item),
     Request(&'a Request),
+    /// The sequence from which on the provider knows the conversation.
+    FreshStart(u64),
 }
 
 /// Where lines that the view keeps in the conversation belong.
@@ -1262,13 +1544,20 @@ pub(crate) enum Spot {
     After(u64),
 }
 
+/// Where the provider began anew, said in the conversation.
+pub(crate) fn fresh_start_rows(page: Page, out: &mut Vec<Row>, state: &State) {
+    let words = format!("! {}", restart::started_again(state));
+    page.say(out, Style::Alert, &words);
+}
+
 pub(crate) fn timeline(state: &State) -> Vec<Entry<'_>> {
     let items = state.items.iter().map(|i| (i.sequence, Entry::Item(i)));
+    let start = state.fresh_start.map(|at| (at, Entry::FreshStart(at)));
     let requests = state
         .requests
         .iter()
         .map(|r| (r.sequence, Entry::Request(r)));
-    let mut entries: Vec<(u64, Entry)> = items.chain(requests).collect();
+    let mut entries: Vec<(u64, Entry)> = items.chain(requests).chain(start).collect();
     entries.sort_by_key(|(sequence, _)| *sequence);
     entries.into_iter().map(|(_, e)| e).collect()
 }
@@ -1280,11 +1569,14 @@ pub(crate) fn transcript(
     details: bool,
     focus: Option<&RequestId>,
     kept: &[(Spot, Vec<Row>)],
+    here: &Here,
 ) -> (Vec<Row>, Option<std::ops::Range<usize>>) {
     let mut rows = Vec::new();
     let mut at = None;
     let (state, me) = (client.state(), client.actor());
     let current = *client.sync() == Sync::Live;
+    // Details show every path whole.
+    let folder = here.folder.as_deref().filter(|_| !details);
     // What was kept after `from` and before `to`, in the order it came.
     let between = |rows: &mut Vec<Row>, from: u64, to: u64| {
         for (spot, lines) in kept {
@@ -1294,18 +1586,41 @@ pub(crate) fn transcript(
         }
     };
     let mut passed = 0;
+    // What zrig could not take in is said once, and in full in the details.
+    let mut not_known_said = false;
     for entry in timeline(state) {
         let sequence = match &entry {
             Entry::Item(item) => item.sequence,
             Entry::Request(request) => request.sequence,
+            Entry::FreshStart(at) => *at,
         };
         between(&mut rows, passed, sequence);
         passed = sequence;
         match entry {
+            Entry::FreshStart(_) => fresh_start_rows(page, &mut rows, state),
+            Entry::Item(item) if !details && unknown::is_notice(item) => {
+                if !std::mem::replace(&mut not_known_said, true) {
+                    let words = format!("{} Details: Ctrl-O", unknown::words(state));
+                    page.say(&mut rows, Style::Chrome, &words);
+                }
+            }
             Entry::Item(item) => {
-                rows.extend(item_rows(page, state, me, item, details, current));
+                rows.extend(item_rows(page, state, me, item, details, current, folder));
+                if !details {
+                    for request in &state.requests {
+                        if let Some((id, words)) = short_answer(state, me, request)
+                            && *id == item.id
+                        {
+                            page.say(&mut rows, Style::Chrome, &format!("  {words}"));
+                        }
+                    }
+                }
             }
             Entry::Request(request) => {
+                // Its sentence stands under the tool's line. Details show the card.
+                let short = !details
+                    && focus != Some(&request.id)
+                    && short_answer(state, me, request).is_some();
                 let start = rows.len();
                 let refused = client.unanswerable(request);
                 let mut known = place(state, &request.id);
@@ -1313,11 +1628,15 @@ pub(crate) fn transcript(
                     known.push_str(&identity(request));
                 }
                 let refused = refused.as_ref();
-                rows.extend(request_rows(page, request, state, refused, &known, current));
-                if focus == Some(&request.id) {
-                    at = Some(start..rows.len());
+                if !short {
+                    rows.extend(request_rows(
+                        page, request, state, refused, &known, current, folder,
+                    ));
+                    if focus == Some(&request.id) {
+                        at = Some(start..rows.len());
+                    }
+                    rows.extend(resolution_rows(page, state, me, request, current));
                 }
-                rows.extend(resolution_rows(page, state, me, request, current));
                 for (spot, lines) in kept {
                     if matches!(spot, Spot::Request(id) if *id == request.id) {
                         rows.extend_from_slice(lines);
@@ -1327,5 +1646,18 @@ pub(crate) fn transcript(
         }
     }
     between(&mut rows, passed, u64::MAX);
+    if details && !client.connecting() {
+        page.say(&mut rows, Style::Chrome, &usage::line(state, current));
+    }
     (rows, at)
+}
+
+#[cfg(test)]
+mod cut_off_words {
+    #[test]
+    fn rig_cmd_003_a_cut_off_message_is_said_as_in_the_shared_table() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/text/cut-off.json")).unwrap();
+        assert_eq!(table["words"].as_str(), Some(super::CUT_OFF_HERE));
+    }
 }

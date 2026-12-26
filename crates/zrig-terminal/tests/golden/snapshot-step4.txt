@@ -1,5 +1,6 @@
 zrig · connected · waiting for an answer · ‹Long session› · ‹Fake provi…
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 ! UNTESTED provider version ‹1.2.0› on ‹linux-aarch64›
 ! unsupported event ×2 ‹future.note›
 reasoning (cut off):
@@ -23,10 +24,9 @@ command:
 
 
 
-
 == your answer to the approval ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
 Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details

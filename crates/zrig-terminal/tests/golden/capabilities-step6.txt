@@ -1,7 +1,7 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 ! UNTESTED provider version ‹1.3.0› on ‹linux-aarch64›
-command:
 │ make install
 approval needed (2 of 4):
 file change:
@@ -29,12 +29,12 @@ command:
 == your answer to the approval (1 of 4) ==
   Answering is off: not supported by this provider.
 > (press Tab to answer the request first)
-Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
-{"kind":"interrupt","turn":"trn_1"}
 {"kind":"decide","request":"req_3","revision":1}
 --- blocked ---
 {"kind":"submit","reason":"busy"}
+{"kind":"interrupt","turn":"trn_1","reason":"unsupported"}
 {"kind":"decide","request":"req_1","revision":1,"reason":"unsupported"}
 {"kind":"decide","request":"req_2","revision":1,"reason":"unsupported"}
 {"kind":"decide","request":"req_4","revision":1,"reason":"unsupported"}

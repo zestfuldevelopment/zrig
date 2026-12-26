@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use common::*;
 use zrig_terminal::zrig_core::proto::*;
-use zrig_terminal::{App, Key};
+use zrig_terminal::{App, Key, Line, Plain};
 
 const STILL: &str = "* The turn is still running. Ctrl-Q leaves while it goes on.";
 const NONE_OFFERED: &str = "* Nothing was sent: no interrupt is offered. The turn is still \
@@ -29,13 +29,17 @@ fn running() -> State {
     state
 }
 
-/// A turn runs on a provider that offers no interrupt.
-fn no_interrupt() -> State {
+/// A turn runs, and the provider says this about an interrupt.
+fn running_with(support: Option<Support>) -> State {
     let mut state = running();
-    if let Some(run) = &mut state.run {
-        run.capabilities = Default::default();
-    }
+    let support = support.map(|support| ("interrupt".to_string(), support));
+    state.run.as_mut().unwrap().capabilities = support.into_iter().collect();
     state
+}
+
+/// The provider is known not to have one, so none is offered.
+fn no_interrupt() -> State {
+    running_with(Some(Support::Unsupported))
 }
 
 fn press(app: &mut App) -> bool {
@@ -53,6 +57,44 @@ fn rig_cmd_003_a_second_press_says_that_the_turn_still_runs() {
         assert!(!press(&mut app));
         let said = words(&mut app);
         assert!(said.contains(STILL), "{said}");
+    }
+}
+
+/// RIG-PRV-004: a person can try it where nobody has seen this provider version stop, and
+/// reads that before they do.
+#[test]
+fn rig_cmd_003_an_unchecked_interrupt_is_offered_as_one() {
+    for (support, checked) in [
+        (Some(Support::Supported), true),
+        (Some(Support::Unknown), false),
+        (Some(Support::from("maybe")), false),
+        (None, false),
+    ] {
+        let state = running_with(support.clone());
+        let mut app = app(state.clone(), (80, 24));
+        let said = words(&mut app);
+        let key = if checked {
+            "Ctrl-C interrupt · Ctrl-Q leave"
+        } else {
+            "Ctrl-C interrupt (unchecked) · Ctrl-Q leave"
+        };
+        assert!(said.contains(key), "{support:?}: {said}");
+        let effect = app.key(Key::Interrupt, Instant::now());
+        assert!(!effect.detach && effect.send.len() == 1, "{support:?}");
+
+        let mut printer = Plain::new(client(), 80);
+        let mut said = vec![];
+        for frame in join(state) {
+            said.extend(print(&mut printer, frame, Instant::now()).0);
+        }
+        let offer = if checked {
+            "> you can now: interrupt"
+        } else {
+            "> you can now: interrupt (unchecked)"
+        };
+        assert!(said.iter().any(|row| row == offer), "{support:?}: {said:?}");
+        let line = printer.line("interrupt", Instant::now());
+        assert!(matches!(line, Line::Send(_)), "{support:?}");
     }
 }
 
@@ -206,4 +248,54 @@ fn rig_cmd_003_a_load_cut_off_leaves_the_key_as_it_was() {
     assert!(!said.contains(LOADING), "{said}");
     assert!(said.contains("Ctrl-C/Ctrl-Q leave"), "{said}");
     assert!(press(&mut app));
+}
+
+/// A reconnect that the host confirms keeps what was shown, but more has
+/// happened than that, so a turn may run by now.
+#[test]
+fn rig_cmd_003_while_the_view_catches_up_the_key_stays() {
+    for (before, said_then) in [(ready(), LOADING), (running(), LAST_HEARD)] {
+        let turns = before.turns.len();
+        let mut app = app(before, (72, 24));
+        app.disconnected();
+        app.receive(welcome());
+        app.receive(on(2, attached(22, Next::Events)));
+        assert!(!press(&mut app), "{turns}");
+        let said = words(&mut app);
+        assert!(said.contains(said_then), "{turns}: {said}");
+        assert!(said.contains("Ctrl-Q leave"), "{turns}: {said}");
+        assert!(!said.contains("Ctrl-C"), "{turns}: {said}");
+        app.receive(event(21));
+        // Still behind, so what was said still holds.
+        let said = words(&mut app);
+        assert!(said.contains(said_then), "{turns}: {said}");
+        app.receive(event(22));
+        let said = words(&mut app);
+        assert!(!said.contains(LOADING), "{turns}: {said}");
+        if turns == 0 {
+            assert!(said.contains("Ctrl-C/Ctrl-Q leave"), "{said}");
+            assert!(press(&mut app));
+        }
+    }
+}
+
+/// RIG-REN-001: in a narrow window the keys take a second row. None of them is cut off.
+#[test]
+fn rig_ren_001_no_key_is_cut_off_in_a_narrow_window() {
+    let keys = [
+        "Ctrl-C interrupt (unchecked)",
+        "Ctrl-Q leave",
+        "Tab answer",
+        "Ctrl-O details",
+    ];
+    for columns in [80, 72, 40, 30] {
+        let mut state = waiting();
+        state.run.as_mut().unwrap().capabilities.clear();
+        let mut app = app(state, (columns, 40));
+        let screen = screen_text(&app.frame());
+        for key in keys {
+            let rows = screen.lines().filter(|row| row.contains(key)).count();
+            assert_eq!(rows, 1, "{key:?} at {columns}:\n{screen}");
+        }
+    }
 }

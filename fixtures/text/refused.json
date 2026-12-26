@@ -1,0 +1,23 @@
+{
+  "about": "The sentence under the line of a command that was not run because zrig refused it. 'why' is more_access (the access is known to widen), no_version or unchecked (the access is unknown and the run's provider gives no version, or one that is not in its tested list), or unknown (unknown for any other reason). Version and host are quoted as a provider's text is.",
+  "cases": [
+    {
+      "why": "more_access",
+      "words": "Refused: this would give the provider more access than it has now."
+    },
+    {
+      "why": "unknown",
+      "words": "Refused: zrig cannot tell whether this widens access."
+    },
+    {
+      "why": "no_version",
+      "words": "Refused: zrig does not know the provider's version, and cannot tell whether this widens access."
+    },
+    {
+      "why": "unchecked",
+      "version": "1.2.3",
+      "host": "linux-arm64",
+      "words": "Refused: zrig has not checked version ‹1.2.3› on ‹linux-arm64›, and cannot tell whether this widens access."
+    }
+  ]
+}

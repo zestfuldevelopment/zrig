@@ -6,15 +6,18 @@ use std::io;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use zrig_core::Sync;
 use zrig_core::proto::*;
-use zrig_core::{Sync, offered};
 
+use crate::choices::in_order;
 use crate::client::{Client, Note, Reaction, newest};
+use crate::input::{self, Input};
 use crate::layout::{
-    Here, MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words,
-    identity, option_rows, pending, place, reason_words, status_line, transcript,
+    Can, Here, MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words,
+    identity, interrupt_word, option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
+use crate::usage;
 
 /// A request must have been on screen this long before an answer is taken, so
 /// keys typed or pasted before the person could read it decide nothing.
@@ -39,6 +42,11 @@ const LOADING: &str = "The session is still loading, so it is not known whether 
 pub enum Key {
     Char(char),
     Enter,
+    /// A line end in what is being typed. It sends and confirms nothing.
+    NewLine,
+    Left,
+    Right,
+    Home,
     Tab,
     Esc,
     Backspace,
@@ -46,6 +54,7 @@ pub enum Key {
     Down,
     PageUp,
     PageDown,
+    End,
     Interrupt,
     Detach,
     Details,
@@ -148,7 +157,7 @@ struct Picking {
     selected: BTreeSet<usize>,
     /// Where the arrows are.
     at: Option<usize>,
-    typed: String,
+    typed: Input,
     answers: Vec<QuestionAnswer>,
 }
 
@@ -167,6 +176,10 @@ struct Presented {
     /// When the last of the rows not yet seen was painted; `None` until then.
     read_at: Option<Instant>,
     rows: usize,
+    /// The row of the conversation at which the request starts.
+    at: usize,
+    /// The row that was jumped to as the first not seen, marked until a choice is.
+    unread: Option<usize>,
 }
 
 #[derive(Default)]
@@ -186,6 +199,9 @@ pub struct Screen {
     pub height: usize,
     /// Nothing can be answered on a screen this small.
     pub too_small: bool,
+    /// Where the terminal's cursor goes, as column and row: inside what is being typed.
+    /// At its end the row draws a cursor of its own.
+    pub cursor: Option<(usize, usize)>,
 }
 
 pub struct App {
@@ -194,7 +210,7 @@ pub struct App {
     size: (usize, usize),
     focus: Option<RequestId>,
     picking: Picking,
-    draft: String,
+    draft: Input,
     /// Messages that were not sent while another draft was being written.
     kept: VecDeque<String>,
     details: bool,
@@ -218,6 +234,8 @@ pub struct App {
     /// One of those stopped waiting without an answer from here. Keys meant
     /// for it may still arrive, so none is taken as a message until Esc.
     held: bool,
+    /// The turn that `Ctrl-C` asked from here to stop.
+    stopped: Option<TurnId>,
     /// The session is being loaded again, and the state is not current yet.
     reloading: bool,
     /// What was shown when that began is no longer at hand: it was emptied for
@@ -241,7 +259,7 @@ fn question(request: &Request, step: usize) -> Option<&Question> {
 /// How many numbers can be chosen at this step.
 fn choices(request: &Request, step: usize) -> usize {
     match &request.ask {
-        Ask::Approval { .. } => offered(&request.ask).len(),
+        Ask::Approval { .. } => in_order(&request.ask).len(),
         Ask::Question { .. } => {
             question(request, step).map_or(0, |q| q.options.len() + usize::from(q.free_text))
         }
@@ -262,7 +280,7 @@ impl App {
             size: (size.0.into(), size.1.into()),
             focus: None,
             picking: Picking::default(),
-            draft: String::new(),
+            draft: Input::default(),
             kept: VecDeque::new(),
             details: false,
             scroll: Scroll::default(),
@@ -275,6 +293,7 @@ impl App {
             laid_waiting: None,
             on_screen: Vec::new(),
             held: false,
+            stopped: None,
             reloading: false,
             old_gone: false,
             been_live: false,
@@ -292,7 +311,7 @@ impl App {
     }
 
     pub fn draft(&self) -> &str {
-        &self.draft
+        self.draft.text()
     }
 
     pub fn resize(&mut self, width: u16, height: u16) {
@@ -320,7 +339,8 @@ impl App {
         self.old_gone |= self.reloading && self.client.cursor() != at.as_ref();
         let waiting = self.answerable();
         // A reload has decided about typing at its beginning.
-        if !self.reloading && others.iter().any(|id| !waiting.contains(id)) {
+        let gone = |id| !waiting.contains(id) && !self.given_up(id);
+        if !self.reloading && others.iter().any(gone) {
             self.held = true;
         }
         self.on_screen.retain(|id| waiting.contains(id));
@@ -335,10 +355,26 @@ impl App {
         if self.reloading && (live || over) {
             self.end_reload(live);
         }
-        if matches!(self.notice, Some(Notice::Loading)) && !self.loading() {
+        if matches!(self.notice, Some(Notice::Loading)) && !self.turn_unknown() {
             self.notice = None;
         }
         effect
+    }
+
+    /// Whether a request stopped waiting because of what the person did: they pressed
+    /// `Ctrl-C` here on its turn, and had not begun to answer it. No key of theirs is then
+    /// still on its way to it.
+    fn given_up(&self, id: &RequestId) -> bool {
+        let begun = !self.picking.selected.is_empty()
+            || !self.picking.typed.is_empty()
+            || !self.picking.answers.is_empty();
+        let answering = self.focus.as_ref() == Some(id) && begun;
+        let request = self.client.state().requests.iter().find(|r| r.id == *id);
+        request.is_some_and(|r| {
+            r.turn.is_some()
+                && r.turn == self.stopped
+                && r.reason == Some(WithdrawReason::Interrupted)
+        }) && !answering
     }
 
     /// Whether the session is being loaded, for the first time or again, over a
@@ -346,6 +382,13 @@ impl App {
     /// turn runs.
     fn loading(&self) -> bool {
         (self.reloading || !self.been_live) && !matches!(self.client.sync(), Sync::Closed { .. })
+    }
+
+    /// What is at hand does not say whether a turn runs: the session is loading,
+    /// or the view is catching up and the last state heard had none running.
+    fn turn_unknown(&self) -> bool {
+        let behind = matches!(self.client.sync(), Sync::CatchingUp { .. });
+        self.loading() || (behind && self.client.running_turn().is_none())
     }
 
     /// The host did not confirm where this view was, so nothing from before
@@ -452,7 +495,7 @@ impl App {
     /// what they are writing now.
     fn give_back(&mut self, text: String) {
         if self.draft.is_empty() {
-            self.draft = text;
+            self.draft = text.into();
         } else {
             self.kept.push_back(text);
         }
@@ -523,6 +566,8 @@ impl App {
         if self.reloading {
             return;
         }
+        // A terminal hands pasted line ends over as carriage returns.
+        let text = &text.replace("\r\n", "\n").replace('\r', "\n");
         // Pasted text is only ever text: it cannot select or confirm.
         match &self.focus {
             None if self.shut().is_some() => self.notice = Some(Notice::NotSent),
@@ -546,19 +591,21 @@ impl App {
         self.scroll.top = None;
     }
 
-    fn next_request(&mut self) {
-        let waiting: Vec<RequestId> = pending(self.client.state())
-            .iter()
-            .map(|r| r.id.clone())
-            .collect();
+    /// The request that `Tab` goes to.
+    fn after_focus(&self) -> Option<RequestId> {
+        let waiting = pending(self.client.state());
         let next = match &self.focus {
             None => waiting.first(),
             Some(id) => waiting
                 .iter()
-                .position(|p| p == id)
+                .position(|p| p.id == *id)
                 .and_then(|i| waiting.get(i + 1)),
-        }
-        .cloned();
+        };
+        next.map(|r| r.id.clone())
+    }
+
+    fn next_request(&mut self) {
+        let next = self.after_focus();
         self.leave_request();
         // Going to another request shows that the change was seen.
         self.held &= next.is_none();
@@ -590,11 +637,16 @@ impl App {
             }
             Key::Interrupt => {
                 if let Some(frame) = self.client.interrupt() {
+                    if let ClientFrame::Command(command) = &frame
+                        && let CommandBody::Interrupt(interrupt) = &command.body
+                    {
+                        self.stopped = Some(interrupt.turn.clone());
+                    }
                     return Self::sending(Some(frame));
                 }
                 // While a turn runs, or may, this key never leaves: a view that
                 // closed would look like a turn that stopped.
-                if self.loading() {
+                if self.turn_unknown() {
                     self.notice = Some(Notice::Loading);
                 } else if let Some(turn) = self.client.running_turn() {
                     self.notice = Some(Notice::TurnRuns(turn.id.clone()));
@@ -618,6 +670,11 @@ impl App {
                     Some(top.min(self.scroll.last))
                 };
             }
+            // In what is being typed, while there is some.
+            Key::End if self.focus.is_none() && !self.draft.is_empty() => self.draft.end(),
+            Key::End if self.typing() && !self.picking.typed.is_empty() => self.picking.typed.end(),
+            // Or to the newest, also past a request in focus.
+            Key::End => self.scroll.top = self.focus.is_some().then_some(usize::MAX),
             Key::Esc => {
                 self.leave_request();
                 self.held = false;
@@ -625,21 +682,25 @@ impl App {
                 self.move_on();
             }
             _ if self.focus.is_some() => return self.request_key(key, now),
-            Key::Char(_) | Key::Enter if self.shut().is_some() => {
+            Key::Char(_) | Key::Enter | Key::NewLine if self.shut().is_some() => {
                 self.notice = Some(Notice::NotSent);
             }
             Key::Char(c) => self.draft.push(c),
-            Key::Backspace => {
-                self.draft.pop();
-            }
+            Key::NewLine => self.draft.push('\n'),
+            Key::Backspace => self.draft.backspace(),
+            Key::Left => self.draft.left(),
+            Key::Right => self.draft.right(),
+            Key::Home => self.draft.home(),
             Key::Enter => {
-                if self.draft.trim().is_empty() {
+                if self.draft.text().trim().is_empty() {
                     // Brought back only when asked, and not sent by this key.
                     if let Some(text) = self.kept.pop_front() {
-                        self.draft = text;
+                        self.draft = text.into();
                     }
                 } else if self.client.offered().contains(&Action::Submit) {
-                    let text = std::mem::take(&mut self.draft);
+                    let text = self.draft.take();
+                    // What was just sent, and the answer to it, are at the end.
+                    self.scroll.top = None;
                     self.move_on();
                     return Self::sending(self.client.submit(text));
                 } else {
@@ -674,9 +735,11 @@ impl App {
         let typing = self.typing();
         match key {
             Key::Char(c) if typing => self.picking.typed.push(c),
-            Key::Backspace if typing => {
-                self.picking.typed.pop();
-            }
+            Key::NewLine if typing => self.picking.typed.push('\n'),
+            Key::Backspace if typing => self.picking.typed.backspace(),
+            Key::Left if typing => self.picking.typed.left(),
+            Key::Right if typing => self.picking.typed.right(),
+            Key::Home if typing => self.picking.typed.home(),
             Key::Char(' ') if multiple => {
                 if let Some(at) = self.picking.at {
                     self.choose(at, true);
@@ -742,8 +805,18 @@ impl App {
         let Some(shown) = shown else {
             return self.refuse("Not sent. Check the choice, then press Enter.");
         };
-        if shown.seen.len() < shown.rows {
-            return self.refuse("Not sent. Read the whole request first (PageUp/PageDown).");
+        if let Some(unread) = (0..shown.rows).find(|row| !shown.seen.contains(row)) {
+            // Go there. The mark comes off the choice, so that `Enter` alone never leads
+            // on to a confirmation.
+            self.scroll.top = Some(shown.at + unread);
+            self.picking.selected.clear();
+            if let Some(presented) = &mut self.presented {
+                presented.unread = Some(unread);
+            }
+            return self.refuse(
+                "Not sent. Read the whole request first: the marked row is the first you have \
+                 not seen.",
+            );
         }
         // Counted from the last row to appear, so a key queued while that page
         // was still being written does not pass.
@@ -754,7 +827,7 @@ impl App {
 
         let answer = match &request.ask {
             Ask::Approval { .. } => {
-                let options = offered(&request.ask);
+                let options = in_order(&request.ask);
                 let chosen = self.picking.selected.iter().next();
                 let Some(option) = chosen.and_then(|&n| options.get(n)) else {
                     return self.refuse("Choose a number first.");
@@ -771,10 +844,10 @@ impl App {
                 for &n in &self.picking.selected {
                     match asked.options.get(n) {
                         Some(option) => values.push(option.clone()),
-                        None if self.picking.typed.trim().is_empty() => {
+                        None if self.picking.typed.text().trim().is_empty() => {
                             return self.refuse("Type the answer first.");
                         }
-                        None => values.push(self.picking.typed.clone()),
+                        None => values.push(self.picking.typed.text().to_string()),
                     }
                 }
                 let answered = QuestionAnswer {
@@ -841,6 +914,7 @@ impl App {
         for (note, earlier) in told.chain(still.iter().map(|note| (note, self.old_gone))) {
             note_rows(page, &self.client, note, earlier, &mut rows);
         }
+        usage::at_the_end(page, &self.client, &mut rows);
         rows.into_iter()
             .map(|r| text::scrub(&r.text).into_owned())
             .collect()
@@ -919,7 +993,7 @@ impl App {
                 }
             }
             Some(Notice::Loading) => {
-                if self.loading() {
+                if self.turn_unknown() {
                     page.say(out, Style::Alert, &format!("* {LOADING}"));
                 }
             }
@@ -936,6 +1010,13 @@ impl App {
     }
 
     /// What stands between the person and sending, and what to do about it.
+    /// Whether nobody has sent anything in this session yet.
+    fn nothing_said(&self) -> bool {
+        let state = self.client.state();
+        let by_a_person = |item: &Item| item.kind == ItemKind::UserMessage;
+        state.turns.is_empty() && !state.items.iter().any(by_a_person)
+    }
+
     fn why_not_send(&self) -> String {
         if self.client.connecting() {
             return "waiting for the host".into();
@@ -1071,31 +1152,61 @@ impl App {
         let composer = if self.focus.is_some() {
             "> (answering; Esc goes back)".to_string()
         } else if actions.contains(&Action::Submit) && self.shut().is_none() {
-            format!("> {}_", tail(&self.draft, page.width - 4))
+            let end = if self.draft.at_end() { "_" } else { "" };
+            let how = if self.draft.is_empty() && self.nothing_said() {
+                "  Type a message, Enter sends. Ctrl-J: new line."
+            } else {
+                ""
+            };
+            format!("> {}{end}{how}", self.draft.shown(page.width - 4))
         } else if self.draft.is_empty() {
             format!("> ({})", self.why_not_send())
         } else {
             // The draft stays in sight, whatever the reason takes.
             let why = format!("> (not yet: {}) ", self.why_not_send());
             let room = page.width.saturating_sub(width(&why, Measure::Cautious));
-            format!("{why}{}", tail(&self.draft, room.max(8)))
+            format!("{why}{}", self.draft.shown(room.max(8)))
         };
         page.line(&mut out, Style::Chrome, &composer);
         let leave = if actions
             .iter()
             .any(|a| matches!(a, Action::Interrupt { .. }))
         {
-            "Ctrl-C interrupt · Ctrl-Q leave"
-        } else if self.loading() || self.client.running_turn().is_some() {
-            "Ctrl-Q leave"
+            let interrupt = interrupt_word(self.client.state());
+            format!("Ctrl-C {interrupt} · Ctrl-Q leave")
+        } else if self.turn_unknown() || self.client.running_turn().is_some() {
+            "Ctrl-Q leave".to_string()
         } else {
-            "Ctrl-C/Ctrl-Q leave"
+            "Ctrl-C/Ctrl-Q leave".to_string()
         };
-        page.line(
-            &mut out,
-            Style::Chrome,
-            &format!("{leave} · Tab answer · Ctrl-O details"),
-        );
+        // Offered only where it leads somewhere.
+        let tab = if self.after_focus().is_some() {
+            " · Tab answer"
+        } else {
+            ""
+        };
+        // A key that no longer fits goes to a row of its own, so that none is cut off.
+        let mut keys: Vec<String> = Vec::new();
+        for key in format!("{leave}{tab} · Ctrl-O details").split(" · ") {
+            let longer = keys.last().map(|row| format!("{row} · {key}"));
+            match longer.filter(|row| width(row, Measure::Cautious) <= page.width) {
+                Some(row) => *keys.last_mut().expect("there is a row") = row,
+                None => keys.push(key.to_owned()),
+            }
+        }
+        // `Alt-Enter` does not get through every terminal, so the key that always does is
+        // named wherever a line can be typed.
+        let typing = self.typing()
+            || (self.focus.is_none() && self.shut().is_none() && actions.contains(&Action::Submit));
+        if let Some(row) = keys.last_mut().filter(|_| typing) {
+            let longer = format!("{row} · Ctrl-J new line");
+            if width(&longer, Measure::Cautious) <= page.width {
+                *row = longer;
+            }
+        }
+        for row in &keys {
+            page.line(&mut out, Style::Chrome, row);
+        }
         (out, notes_at)
     }
 
@@ -1105,7 +1216,7 @@ impl App {
         let marked = |n| focused && self.picking.selected.contains(&n);
         match &request.ask {
             Ask::Approval { .. } => {
-                for (i, option) in offered(&request.ask).into_iter().enumerate() {
+                for (i, option) in in_order(&request.ask).into_iter().enumerate() {
                     let ours = effect_words(option);
                     option_rows(page, out, i + 1, &ours, &option.label, marked(i));
                 }
@@ -1133,11 +1244,10 @@ impl App {
                     };
                     page.say(out, style, &format!("  [{}] type an answer", typed_at + 1));
                     if marked(typed_at) {
-                        page.line(
-                            out,
-                            Style::Chrome,
-                            &format!("  answer> {}_", tail(&self.picking.typed, page.width - 12)),
-                        );
+                        let typed = &self.picking.typed;
+                        let end = if typed.at_end() { "_" } else { "" };
+                        let shown = typed.shown(page.width - 12);
+                        page.line(out, Style::Chrome, &format!("  answer> {shown}{end}"));
                     }
                 }
             }
@@ -1155,17 +1265,17 @@ impl App {
         let state = self.client.state();
         // Before anything arrives there is no state to warn about.
         let sync = (!self.client.connecting()).then(|| self.client.sync());
-        let mut head = vec![status_line(
+        let mut head = status_line(
             page,
             state,
             sync,
             self.client.cursor(),
             self.client.session(),
             self.details,
-        )];
+        );
         if let Some(sync) = sync {
-            let can_send = self.client.offered().contains(&Action::Submit);
-            head.extend(banners(page, &self.here, state, sync, can_send));
+            let can = Can::of(&self.client, "Ctrl-C tries again.");
+            head.extend(banners(page, &self.here, state, sync, can));
         }
         let (mut controls, notes_at) = self.controls(page);
 
@@ -1180,6 +1290,7 @@ impl App {
                 rows,
                 height,
                 too_small: true,
+                cursor: None,
             };
         }
 
@@ -1193,7 +1304,8 @@ impl App {
         let mut room = height - head.len() - controls.len();
         let kept = self.record_rows(page);
         let focus = self.focus.as_ref();
-        let (body, focused) = transcript(page, &self.client, self.details, focus, &kept);
+        let (body, focused) =
+            transcript(page, &self.client, self.details, focus, &kept, &self.here);
         let chosen = self.scroll.top;
         // Where the transcript starts when it has `room` rows.
         let view = |room: usize| {
@@ -1211,13 +1323,18 @@ impl App {
             .as_ref()
             .and_then(|id| state.requests.iter().find(|r| r.id == *id));
         let (mut top, mut last) = view(room);
-        // A card that goes on below says so, before `Enter` has to.
+        // Whatever goes on below says so, a card before `Enter` has to.
         // The line takes a row of the transcript, so that no row counts as read
         // under it.
-        let cut = focused.as_ref().is_some_and(|b| b.end > top + room);
-        if cut && request.is_some() {
+        let cut = request.is_some() && focused.as_ref().is_some_and(|b| b.end > top + room);
+        if cut || top < last {
+            let words = if cut || !self.draft.is_empty() {
+                "* More below: PageDown."
+            } else {
+                "* More below: PageDown, or End for the newest."
+            };
             let mut more = Vec::new();
-            page.line(&mut more, Style::Alert, "* More below: PageDown.");
+            page.line(&mut more, Style::Alert, words);
             room = room.saturating_sub(more.len());
             (top, last) = view(room);
             controls.splice(0..0, more);
@@ -1250,9 +1367,12 @@ impl App {
                         laid_out: 0..0,
                         read_at: None,
                         rows: block.len(),
+                        at: block.start,
+                        unread: None,
                     });
                 }
                 if let Some(p) = &mut self.presented {
+                    p.at = block.start;
                     if p.selected.as_ref().map(|(s, _)| s) != Some(&self.picking.selected) {
                         p.selected = Some((self.picking.selected.clone(), None));
                     }
@@ -1269,16 +1389,27 @@ impl App {
         }
         let mut rows = head;
         let end = body.len().min(top + room);
+        let start = rows.len();
         rows.extend_from_slice(&body[top..end]);
+        let unread = self
+            .presented
+            .as_ref()
+            .filter(|_| self.picking.selected.is_empty())
+            .and_then(|p| p.unread.map(|row| p.at + row));
+        if let Some(at) = unread.filter(|at| (top..end).contains(at)) {
+            rows[start + at - top].style = Style::Selected;
+        }
         rows.extend((end - top..room).map(|_| Row {
             style: Style::Chrome,
             text: String::new(),
         }));
         rows.extend(controls);
+        let cursor = take_cursor(&mut rows, page.measure);
         Screen {
             rows,
             height,
             too_small: false,
+            cursor,
         }
     }
 
@@ -1390,15 +1521,14 @@ fn named_rows(page: Page, out: &mut Vec<Row>, outcome: &str, command: &CommandBo
     page.say(out, Style::Alert, &format!("{outcome} {what}."));
 }
 
-/// The end of a draft on one row, with nothing in it left invisible.
-fn tail(draft: &str, max: usize) -> String {
-    let shown = text::inline(&draft.replace('\n', "⏎"));
-    let mut from = shown.len();
-    for (i, _) in shown.char_indices().rev() {
-        if width(&shown[i..], Measure::Cautious) > max {
-            break;
-        }
-        from = i;
-    }
-    shown[from..].to_string()
+/// Takes the mark of the cursor out of the rows, and says where it was.
+fn take_cursor(rows: &mut [Row], measure: Measure) -> Option<(usize, usize)> {
+    let (y, row) = rows
+        .iter_mut()
+        .enumerate()
+        .rev()
+        .find(|(_, row)| row.text.contains(input::CURSOR))?;
+    let at = row.text.find(input::CURSOR)?;
+    row.text.remove(at);
+    Some((width(&row.text[..at], measure), y))
 }

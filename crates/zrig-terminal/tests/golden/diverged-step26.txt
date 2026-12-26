@@ -2,6 +2,7 @@ zrig · connected · idle · ‹Fake provider›
 ! The provider was lost; it may still be running.
 ! If `zrig` started this host, you can start over: leave, then run
   `zrig` again. The new start doesn't know this conversation.
+! This session doesn't say which mode it runs in.
 notice:
 │ Restored
 
@@ -27,9 +28,8 @@ notice:
 
 
 
-
 > (the provider is not ready)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"not_ready"}

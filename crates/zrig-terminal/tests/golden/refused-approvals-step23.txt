@@ -1,8 +1,7 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
-│ make install
-! zrig cannot tell whether this widens access, so it cannot be
-  allowed. The host declines it.
+! This session doesn't say which mode it runs in.
+! It is not known whether the provider has a sandbox.
   refused by the host: it might widen access
 approval request:
 command:
@@ -19,14 +18,15 @@ command:
 approval needed:
 command:
 │ make install
+! It is not known whether the provider has a sandbox.
 Not every choice the provider gave is offered: a grant may not outlast
    the session.
 assistant:
 │ Allow this command? [y] Yes, always [n] No
 == your answer to the approval ==
-  [1] (allow once) ‹Allow once›
+  [1] (allow once)
   [2] (allow for the SESSION) ‹Allow for this session›
-  [3] (deny) ‹Deny›
+  [3] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
 Ctrl-Q leave · Tab answer · Ctrl-O details

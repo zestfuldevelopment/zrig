@@ -580,7 +580,9 @@ pub fn check_interrupt(state: &State, actor: &ActorId, turn: &TurnId) -> Result<
         return Err(Reason::TurnEnded);
     }
     let run = check_run(state, Some(turn.run))?;
-    if run.capabilities.get("interrupt") != Some(&Support::Supported) {
+    // This takes a clear no. Without an interrupt a person could only watch the turn go
+    // on or end the session. If nobody has checked that it works, views say so.
+    if run.capabilities.get("interrupt") == Some(&Support::Unsupported) {
         return Err(Reason::Unsupported);
     }
     // Only if every earlier attempt failed or takes long is there a reason for another.
@@ -694,7 +696,6 @@ fn check_ask(run: &Run, ask: &Ask) -> Result<(), Reason> {
         },
     };
     // The request itself shows that the provider can ask, so this takes a clear no.
-    // An interrupt has no such evidence and needs a clear yes.
     let support = capability.and_then(|name| run.capabilities.get(name));
     if support == Some(&Support::Unsupported) {
         return Err(Reason::Unsupported);

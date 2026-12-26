@@ -1,9 +1,12 @@
 zrig · connected · idle · ‹Fake provider›
 ! The provider is starting.
+! Edits files and runs commands in its sandbox without asking.
 you:
 │ Call the project Kiwi.
 assistant:
 │ Done. It is called Kiwi.
+! ‹Fake provider› was started again here. It doesn't know anything
+  above this line.
 you:
 │ What is the project called?
 assistant:
@@ -25,11 +28,8 @@ assistant:
 
 
 
-
-
-
 > (the provider is not ready)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"not_ready"}

@@ -1,5 +1,7 @@
 zrig · connected · idle · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
+! It is not known whether the provider has a sandbox.
 you:
 │ Go
   (the provider has not confirmed this message)
@@ -25,11 +27,9 @@ you:
 
 
 
-
-
 * Events were lost on the way, so they were asked for again.
 > (wait until this has finished)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"busy"}

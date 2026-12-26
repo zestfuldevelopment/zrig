@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use crossterm::Command;
-use crossterm::cursor::MoveTo;
+use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::style::{Attribute, Color, SetAttribute, SetForegroundColor};
 use crossterm::terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate};
 
@@ -54,6 +54,14 @@ pub fn paint(out: &mut impl Write, screen: &Screen, color: bool) -> io::Result<(
         put(&mut frame, &|f| {
             Clear(ClearType::FromCursorDown).write_ansi(f)
         })?;
+    }
+    if let Some((x, y)) = screen.cursor {
+        let x = u16::try_from(x).unwrap_or(u16::MAX);
+        let y = u16::try_from(y).unwrap_or(u16::MAX);
+        put(&mut frame, &|f| MoveTo(x, y).write_ansi(f))?;
+        put(&mut frame, &|f| Show.write_ansi(f))?;
+    } else {
+        put(&mut frame, &|f| Hide.write_ansi(f))?;
     }
     put(&mut frame, &|f| EndSynchronizedUpdate.write_ansi(f))?;
     out.write_all(frame.as_bytes())?;

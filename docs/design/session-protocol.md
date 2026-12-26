@@ -329,11 +329,14 @@ A run calls each capability `supported`, `unsupported` or `unknown`. One that it
 | Decide on a file change | `file_change_approval` is `unsupported` |
 | Answer a question | `question` is `unsupported` |
 | Decide on another tool call | Never |
-| Interrupt | `interrupt` is anything but `supported` |
+| Interrupt | `interrupt` is `unsupported` |
 
-**The two rules differ because the evidence does.** An open request shows that the provider can ask, and `access` keeps the answer safe. On a version that nobody has tested, an adapter can rely neither on a test nor on a marker. Unless there is no sandbox at all, it leaves `access` out, and the approval is refused for that reason. Nothing shows that an untested provider stops when it is told to, and a person who believes that it did may walk away.
+**Only a clear no blocks an action.** What nobody has tested with this version on this system is `unknown`. So is everything until the provider has said its version.
 
-A capability that is lost during a run becomes `unsupported`. The host never writes that as `unknown` or leaves it out, because neither would block a decision.
+- **A decision:** the open request shows that the provider can ask, and `access` keeps the answer safe. On an untested version, an adapter can rely neither on a test nor on a marker. Unless there is no sandbox at all, it leaves `access` out, and the approval is refused for that reason.
+- **An interrupt:** nothing shows that an untested provider stops when it is told to, and a person who believes that it did may walk away. Without an interrupt, though, they could only watch the turn go on or end the whole session. So it is offered as an attempt. As long as `interrupt` is not `supported`, a view says next to the control that nobody has checked it. What a view says [afterwards](#dispatches-and-interrupts) is the same on every version.
+
+**When support is no longer certain during a run,** the host writes `unsupported`, because `unknown` would not block a decision. An interrupt that was supported is the exception: it stays unknown, and a person can still try it. What is known not to work stays `unsupported` until the adapter says something certain.
 
 ## Dispatches and interrupts
 
@@ -356,7 +359,7 @@ A dispatch hands the effect of one command to the provider. The intent is commit
 
 **An interrupt has an effect even if the provider ignores it.** It withdraws the turn's pending requests, and the host withdraws each later one, until the turn ends or the provider has refused every attempt. A view says that too. Otherwise the questions would seem to vanish by themselves.
 
-**When a turn goes on after an interrupt, the host says so once,** with `interrupt.delayed`. The time counts from that interrupt. Nobody can delay it by trying again, because another attempt is possible only after it. It does not depend on what the provider has answered. The attempt in the state then has `delayed`. A view says that the turn has not ended, what the provider has answered, and what the person can do now. The event names the dispatch of the attempt. The same event again changes nothing. For a turn that has ended or an interrupt that the provider refused, it contradicts the log.
+**When a turn goes on after an interrupt, the host says so once,** with `interrupt.delayed`. The time counts from that interrupt. Nobody can delay it by trying again, because another attempt is possible only after it. It depends neither on what the provider has answered nor on whether its version was tested. The attempt in the state then has `delayed`. A view says that the turn has not ended, what the provider has answered, and what the person can do now. The event names the dispatch of the attempt. The same event again changes nothing. For a turn that has ended or an interrupt that the provider refused, it contradicts the log.
 
 Every attempt keeps its own state. News about a dispatch names it, so late news cannot touch a newer attempt. Another attempt is possible once every earlier one was refused, is unresolved or has `delayed`. So nobody has to wait for an end that may never come.
 
@@ -635,7 +638,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | The same state and actions in every view (RIG-REN-001) | Projection, in Rust and in Swift | Every fixture. Each expectation names a viewer, because actions depend on the actor. |
 | What an event closes, and what a dispatch can become (RIG-CMD-003, RIG-CMD-006, RIG-REC-003) | Projection | `interrupt`, `run-ended`, `dispatch-status` |
 | A tool ends as its provider says and never because of an interrupt, and a view warns as long as one may still be running (RIG-CMD-003, RIG-REN-001) | Adapter, session logic and projection | `how-tools-end`, every short order in `tests/session.rs`, and two recorded interrupts up to the screen in `crates/zrig-cli/tests/interrupted.rs` |
-| A turn that goes on after an interrupt shows, and a person can try again (RIG-CMD-003) | Session logic and projection. The host keeps the time. | `slow-stop`, every short order in `tests/session.rs`, and host tests with a provider that obeys, ignores, refuses or only confirms an interrupt, in `crates/zrig-host/tests/stopping.rs` |
+| A person can try to stop a turn unless its provider is known not to support that. A turn that goes on after it shows, and they can try again (RIG-CMD-003, RIG-PRV-004) | Session logic and projection. The host keeps the time. | `capabilities`, `slow-stop`, every short order in `tests/session.rs`, and host tests with a provider that obeys, ignores, refuses or only confirms an interrupt, in `crates/zrig-host/tests/stopping.rs` |
 | A run takes messages only once its provider can have them, and a start that takes long shows (RIG-PRV-004, RIG-OBS-001) | [The bridge](bridge.md#when-a-run-is-ready) says when a run is ready. The session logic and the projection do the rest. | `slow-start`, a slow start in `tests/session.rs`, and every recorded session with a provider that opens late |
 | A view can tell what the provider knows of the conversation (RIG-SES-003, RIG-REN-001) | The adapter compares the provider's session with the one asked for. The host says which it asked for. The session logic and the projection do the rest. | `fresh-start`, several starts in `tests/session.rs`, and the random runs in `crates/zrig-sim` |
 | The folder and the mode of a run show as it began, and decide nothing (RIG-SES-003, RIG-AUTH-003) | The host takes the mode from what it tells the adapter. The session logic passes both on. | `fresh-start`, `tests/session.rs`, the host's `tests/process.rs`, and the random runs in `crates/zrig-sim` |

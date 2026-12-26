@@ -373,6 +373,12 @@ struct SessionScreen: View {
                 if let stop = view.interruptWords {
                     interruption(stop)
                 }
+                if let note = view.stopButton.note {
+                    Text(note)
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("interrupt-unchecked")
+                }
                 if let label = view.submitBlockedLabel {
                     Text(label).font(.caption2).foregroundStyle(.secondary)
                 }
@@ -433,7 +439,7 @@ struct SessionScreen: View {
                     #if DEBUG
                         .accessibilityValue(model.isSample ? "tapped \(sendTaps)" : "")
                     #endif
-                    Button("Stop", role: .destructive) {
+                    Button(view.stopButton.label, role: .destructive) {
                         if let turn = interruptible { model.send(.interrupt(turn)) }
                     }
                     .disabled(interruptible == nil)

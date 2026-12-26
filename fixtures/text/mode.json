@@ -1,0 +1,8 @@
+{
+ "about": "The line that stays for as long as a session is open, which says in what mode the latest run was started. Every view says it in these words. {word} is the protocol's word for a mode that the view doesn't know, in the marks for text from outside. none is for a run that states no mode. Before the first run there is no line.",
+ "edits": "Asks before edits, except what your own rules or hooks allow.",
+ "reads_and_edits": "Reads files by itself, also outside the project. Asks before edits, except what your own rules or hooks allow.",
+ "sandbox": "Edits files and runs commands in its sandbox without asking.",
+ "unknown": "The mode \u2039{word}\u203a isn't known to this version of zrig.",
+ "none": "This session doesn't say which mode it runs in."
+}

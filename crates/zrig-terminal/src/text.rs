@@ -66,6 +66,23 @@ pub(crate) fn quoted_in(text: &str, max_width: usize, measure: Measure) -> Strin
     format!("‹{}›", clip_in(&inline(text), max_width, measure))
 }
 
+/// As [`quoted_in`] for a path, whose end says the most: cut at the front.
+pub(crate) fn quoted_end(text: &str, max_width: usize, measure: Measure) -> String {
+    let shown = inline(text);
+    if width(&shown, measure) <= max_width {
+        return format!("‹{shown}›");
+    }
+    let room = max_width.saturating_sub(width("…", measure));
+    let mut from = shown.len();
+    for (at, _) in shown.grapheme_indices(true).rev() {
+        if width(&shown[at..], measure) > room {
+            break;
+        }
+        from = at;
+    }
+    format!("‹…{}›", &shown[from..])
+}
+
 /// The last thing done before writing a row: whatever slipped past the
 /// functions above still cannot act on the terminal.
 pub(crate) fn scrub(row: &str) -> std::borrow::Cow<'_, str> {
@@ -239,6 +256,23 @@ fn clip_in(s: &str, max: usize, measure: Measure) -> String {
     out
 }
 
+/// A safe line in rows of at most `max` columns that break between words, those after
+/// the first set in by `indent`.
+pub fn hanging(line: &str, max: usize, indent: usize) -> Vec<String> {
+    let mut rows = wrap(line, max, Measure::Cautious, true);
+    let first = rows.remove(0);
+    let rest = rows.concat();
+    let mut rows = vec![first.trim_end().to_string()];
+    if !rest.is_empty() {
+        let room = max.saturating_sub(indent);
+        let more = wrap(&rest, room, Measure::Cautious, true);
+        // A space that no longer fitted is at the start of the row after.
+        let set_in = |row: &String| format!("{}{}", " ".repeat(indent), row.trim());
+        rows.extend(more.iter().map(set_in));
+    }
+    rows
+}
+
 /// Splits a safe line into rows of at most `max` columns. With `words`, rows
 /// break after a space where possible. No character is lost unless it is wider
 /// than a whole row. Earlier rows never change when text is appended.
@@ -283,6 +317,23 @@ mod tests {
 
     fn one(s: &str) -> String {
         lines(s).join("\n")
+    }
+
+    /// ZrigKit's tests read the same table, so that both views spell the same things out.
+    #[test]
+    fn rig_ren_001_text_from_outside_is_drawn_as_the_shared_table_says() {
+        let table = include_str!("../../../fixtures/text/untrusted.json");
+        let cases: Vec<serde_json::Value> = serde_json::from_str(table).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = &case["name"];
+            let text = case["in"].as_str().unwrap();
+            let rows =
+                |key: &str| -> Vec<String> { serde_json::from_value(case[key].clone()).unwrap() };
+            assert_eq!(exact_lines(text), rows("exact"), "{name}: exact");
+            assert_eq!(lines(text), rows("lines"), "{name}: lines");
+            assert_eq!(inline(text), case["inline"], "{name}: inline");
+        }
     }
 
     #[test]
@@ -335,6 +386,21 @@ mod tests {
     fn scrub_catches_what_was_not_sanitised() {
         assert_eq!(scrub("a\u{1b}[2J\u{202e}"), "a\u{fffd}[2J\u{fffd}");
         assert_eq!(scrub("│ \u{200e}שלום"), "│ \u{200e}שלום");
+    }
+
+    #[test]
+    fn rig_ren_001_a_hanging_line_breaks_between_words() {
+        let line = "zrig: the sandbox does not limit reading anything";
+        assert_eq!(
+            hanging(line, 20, 6),
+            [
+                "zrig: the sandbox",
+                "      does not limit",
+                "      reading",
+                "      anything"
+            ]
+        );
+        assert_eq!(hanging("short", 20, 6), ["short"]);
     }
 
     #[test]

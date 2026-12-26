@@ -1,4 +1,6 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
+Asks before edits, except what your own rules or hooks allow.
+! It is not known whether the provider has a sandbox.
 approval needed:
 the provider's reason:
 │ The command deletes files
@@ -6,11 +8,9 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
+! It is not known whether the provider has a sandbox.
 ! zrig cannot tell whether this widens access, so it cannot be
    allowed. The host declines it.
-
-
-
 
 
 

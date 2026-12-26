@@ -1,9 +1,9 @@
 zrig · connected · idle · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
+! It is not known whether the provider has a sandbox.
 ! Dispatches unresolved: 5. They are not sent again.
 ! unsupported event ×16 · actions off ‹dispatch.updated›
-you:
-│ Go
   (THE PROVIDER REFUSED THIS MESSAGE)
 you:
 │ Go
@@ -29,7 +29,7 @@ you:
 │ Go
   (unresolved whether the provider got this message)
 > (an event this version cannot read)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"unsupported_event"}

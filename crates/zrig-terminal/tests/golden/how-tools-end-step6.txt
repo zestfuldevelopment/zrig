@@ -1,4 +1,5 @@
 zrig · connected · idle · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 tool [completed · exit 0] command
   │ make
 tool [failed · exit 2] command
@@ -27,9 +28,8 @@ tool [stopped, cause unknown] command
 
 
 
-
 > _
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details · Ctrl-J new line
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

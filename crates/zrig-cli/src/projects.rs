@@ -25,6 +25,21 @@ fn name(folder: &Path) -> String {
     shown(folder, env::home_dir().as_deref())
 }
 
+/// A sentence for a person, on standard error. At a terminal it breaks between words, so
+/// that none is cut at the edge.
+pub(crate) fn tell(line: &str) {
+    let size = io::stderr()
+        .is_terminal()
+        .then(|| crossterm::terminal::size().ok());
+    // Narrower than this, breaking it helps nobody. Much wider is hard to read.
+    let Some(Some((columns @ 20.., _))) = size else {
+        return eprintln!("{line}");
+    };
+    for row in zrig_terminal::hanging(line, usize::from(columns.min(80)), "zrig: ".len()) {
+        eprintln!("{row}");
+    }
+}
+
 /// How a person starts this session's provider.
 fn provider_of(session: &Session) -> &str {
     &session.about.provider
@@ -174,16 +189,16 @@ pub fn new(go: Go, plain: bool) -> io::Result<()> {
     // A faster window may have started another one.
     has_no_host(&before)?;
     for words in left_behind(&before) {
-        eprintln!("zrig: {words}.");
+        tell(&format!("zrig: {words}."));
     }
     let number = before.about.number;
     let next = sessions.next(&before, &folder, &provider, mode)?;
-    eprintln!(
+    tell(&format!(
         "zrig: this will be session {} of {}. Session {number} stays as it is. `zrig list` shows \
          it, but no command opens it again yet.",
         next.number,
-        name(&folder),
-    );
+        name(&folder)
+    ));
     open(Next::Another(before, next), go, &folder, plain)
 }
 
@@ -276,7 +291,9 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         if !is_inside(&session.directory, folder) {
             return Err(refused(format!("{words}. {way_out}")));
         }
-        eprintln!("zrig: {words}. {way_out}. The session of {place} can still be read.");
+        tell(&format!(
+            "zrig: {words}. {way_out}. The session of {place} can still be read."
+        ));
     }
     // Before anything else: a stop from now on means this start too, until somebody agrees.
     let stops = || next.stops(&sessions, folder);
@@ -308,14 +325,17 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         } else {
             ""
         };
-        eprintln!(
+        tell(&format!(
             "zrig: {} {}. The host goes on without it.{left} A new start doesn't know this \
              conversation.",
             providers::name(&about.provider),
             ended.how()
-        );
+        ));
         if let Some(said) = ended.said() {
-            eprintln!("zrig: The session's last note on it: {}", harmless(said));
+            tell(&format!(
+                "zrig: The session's last note on it: {}",
+                harmless(said)
+            ));
         }
     }
     // No host goes on that could tell about the run before this one.
@@ -324,7 +344,7 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         && !only_read
         && background::may_be_left(&session.directory)
     {
-        eprintln!("zrig: Something that an earlier run had started may still be running.");
+        tell("zrig: Something that an earlier run had started may still be running.");
     }
     let is_anothers = match (&next, &ended) {
         (_, Some(ended)) => ended.is_of_another_zrig,
@@ -353,22 +373,22 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
     }
     let rules = Rules::of(&about, folder);
     if is_anothers && !only_read {
-        eprintln!("zrig: the folder is {}.", rules.place);
+        tell(&format!("zrig: the folder is {}.", rules.place));
         let words = is_from_another_zrig(&about.provider);
         // Nobody can agree to rules that this zrig does not know.
         if ended.is_some() && go.yes {
             return Err(refused(format!("nothing was started. {words}")));
         }
-        eprintln!("zrig: {words}.");
+        tell(&format!("zrig: {words}."));
     } else if !only_read {
         rules.say(is_start && !go.yes);
     }
     if reads_unsaid {
-        eprintln!(
+        tell(&format!(
             "zrig: --yes alone doesn't let {} read by itself. A new session needs --mode \
              reads_and_edits too, this one a yes at a terminal.",
             rules.provider
-        );
+        ));
     }
     // The host knows best where it finds the program, but that one can be gone by now.
     let found = |about: &About| {
@@ -392,10 +412,10 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         _ => false,
     };
     if go.phone || lets_in {
-        eprintln!(
+        tell(
             "zrig: With --phone, a phone on this computer can connect, send messages and answer \
              requests until the host stops. Commands that run on this computer, also those of \
-             the provider, could read its key and do the same."
+             the provider, could read its key and do the same.",
         );
     }
     // Nobody has to read this again when they come back to a provider that runs.
@@ -491,7 +511,7 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         if started != Started::NeedsYes {
             break started;
         }
-        eprintln!("zrig: the host that ran here has ended in the meantime.");
+        tell("zrig: the host that ran here has ended in the meantime.");
         // This zrig starts the next one, by its own rules.
         if is_anothers && !only_read {
             rules.say(!go.yes);
@@ -515,19 +535,23 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
     }
     // Another window was faster, and it had another zrig.
     if !is_anothers && !only_read && background::is_of_another_zrig(&session.directory)? {
-        eprintln!("zrig: {}.", is_from_another_zrig(&session.about.provider));
+        tell(&format!(
+            "zrig: {}.",
+            is_from_another_zrig(&session.about.provider)
+        ));
     }
     let here = Here {
         // Among zrig's files, it would only be refused again.
         start_over: (!only_read).then(|| ("zrig stop".into(), "zrig".into())),
+        folder: Some(session.about.folder.clone()),
     };
     attach(&session.directory, plain, here, left)?;
     // Without it, the session can still be read. The view has said why nothing runs.
     if let Some(why) = missing.filter(|_| !runs) {
-        eprintln!("zrig: {why}");
+        tell(&format!("zrig: {why}"));
     }
     // To standard error, so that redirected output holds only the session.
-    eprintln!("{}", left(&session.directory));
+    tell(&left(&session.directory));
     Ok(())
 }
 
@@ -631,12 +655,16 @@ impl Rules {
             place, provider, ..
         } = self;
         if is_question {
-            eprintln!("zrig: start {provider} in {place}?");
+            tell(&format!("zrig: start {provider} in {place}?"));
         } else {
-            eprintln!("zrig: the folder is {place}.");
+            tell(&format!("zrig: the folder is {place}."));
         }
         for row in &self.rows {
-            eprintln!("{row}");
+            // A long path stays one line, so that it can be copied.
+            match row.starts_with("  Program: ") {
+                true => eprintln!("{row}"),
+                false => tell(row),
+            }
         }
     }
 }
@@ -895,7 +923,7 @@ fn other_mode(session: &Session, go: &Go, folder: &Path) -> io::Result<Option<Mo
         }
     };
     for row in providers::what_changes(provider) {
-        eprintln!("{row}");
+        tell(&row);
     }
     eprint!("zrig: Go on in the new way? Type yes to do so. Enter keeps the old way: ");
     io::stderr().flush()?;

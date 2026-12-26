@@ -1,5 +1,7 @@
 zrig · connected · idle · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
+! It is not known whether the provider has a sandbox.
 ! unsupported event ×1 · actions off ‹session.created›
 ! unsupported event ×2 · actions off ‹run.starting›
 ! unsupported event ×2 · actions off ‹run.ready›
@@ -17,10 +19,8 @@ approval request:
 command:
 │ make install
   withdrawn without an answer: the provider closed it
-
-
-
-
+! ‹Fake provider› was started again here. It doesn't know anything
+  above this line.
 
 
 
@@ -29,7 +29,7 @@ command:
 
 
 > (an event this version cannot read)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"unsupported_event"}

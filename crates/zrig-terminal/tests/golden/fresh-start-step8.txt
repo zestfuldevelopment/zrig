@@ -1,13 +1,13 @@
-zrig · connected · idle · ‹Fake provider›
+zrig · connected · idle · ‹Fake provider› · ‹…07><U+001B>[31m; rm -rf /›
 ! The provider is starting.
+! Reads files by itself, also outside the project. Asks before edits,
+  except what your own rules or hooks allow.
 you:
 │ Call the project Kiwi.
 assistant:
 │ Done. It is called Kiwi.
-
-
-
-
+! ‹Fake provider› was started again here. It doesn't know anything
+  above this line.
 
 
 
@@ -29,7 +29,7 @@ assistant:
 
 
 > (the provider is not ready)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"not_ready"}

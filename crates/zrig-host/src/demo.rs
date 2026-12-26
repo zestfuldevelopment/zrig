@@ -112,7 +112,7 @@ impl Scripted {
     fn adapter(&self) -> Fake {
         Fake {
             confirms: self.confirms,
-            can_interrupt: true,
+            can_interrupt: Support::Supported,
             can_resume: true,
         }
     }

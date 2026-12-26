@@ -141,7 +141,7 @@ pub fn ready() -> State {
             exit_code: None,
             detail: None,
             directory: None,
-            mode: None,
+            mode: Some(RunMode::Edits),
             continues: None,
         }),
         ..State::default()
@@ -281,6 +281,7 @@ pub fn decided(mut state: State, option: &str, by: &str, status: DispatchStatus)
 pub fn started() -> Here {
     Here {
         start_over: Some(("zrig stop".into(), "zrig".into())),
+        ..Here::default()
     }
 }
 

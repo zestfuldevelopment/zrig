@@ -1,5 +1,7 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
+! It is not known whether the provider has a sandbox.
 approval needed (1 of 2):
 file change:
 │ update
@@ -9,6 +11,7 @@ moved to:
 │ /work/b
 diff:
 │
+! It is not known whether the provider has a sandbox.
 approval needed (2 of 2):
 file change:
 │ update
@@ -18,15 +21,12 @@ moved to:
 │ /work/c
 diff:
 │
-
-
-
-
+! It is not known whether the provider has a sandbox.
 
 
 == your answer to the approval (1 of 2) ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
 Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details

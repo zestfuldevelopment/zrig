@@ -1,6 +1,7 @@
 zrig · connected · idle · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 ! Interrupt requested, not acknowledged; the turn was interrupted.
-  Earlier attempts: 1 refused, 0 unresolved.
+  Earlier attempts: 1 acknowledged, 1 refused.
 ! unsupported event ×6 · actions off ‹interrupt.delayed›
 
 
@@ -27,9 +28,8 @@ zrig · connected · idle · ‹Fake provider›
 
 
 
-
 > (an event this version cannot read)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"unsupported_event"}

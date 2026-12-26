@@ -1,5 +1,6 @@
 zrig · connected · idle · ‹Demo› · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 ‹Terminal›:
 │ Remove the build directory
 assistant:
@@ -7,18 +8,17 @@ assistant:
 tool [completed · exit 0] command
   │ rm -r build
   (output lines: 1; Ctrl-O shows details)
-approval request:
-the provider's reason:
-│ The command deletes files
-command:
-│ rm -r build
-in directory:
-│ /work/demo
-  answered by you:
-  (allow once)
-  │ Allow once
-  the provider closed the request; that does not show it used the
-  answer
+  You allowed this once.
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -29,7 +29,7 @@ in directory:
 
 
 > _
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details · Ctrl-J new line
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

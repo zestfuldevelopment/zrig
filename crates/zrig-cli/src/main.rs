@@ -203,10 +203,11 @@ fn demo(plain: bool) -> io::Result<()> {
     eprintln!("zrig: the provider is scripted. No AI takes part, and nothing is run.");
     let here = Here {
         start_over: Some(("zrig demo stop".into(), "zrig demo".into())),
+        ..Here::default()
     };
     attach(&directory, plain, here, demo_left)?;
     // To standard error, so that redirected output holds only the session.
-    eprintln!("{}", demo_left(&directory));
+    projects::tell(&demo_left(&directory));
     Ok(())
 }
 

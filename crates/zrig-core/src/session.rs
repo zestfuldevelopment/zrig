@@ -977,7 +977,8 @@ fn find_dispatch(state: &State, id: &DispatchId) -> Option<(Target, DispatchStat
 /// What the run supports from now on.
 ///
 /// A certain answer stays until the adapter gives another. Support that is no longer
-/// certain counts as lost, because `unknown` would not block anything.
+/// certain counts as lost, because `unknown` would not block a decision. Only an interrupt
+/// that was supported can still be tried then (RIG-PRV-004).
 fn still_known(
     before: &BTreeMap<String, Support>,
     mut now: BTreeMap<String, Support>,
@@ -985,8 +986,9 @@ fn still_known(
     let certain = |support: &Support| matches!(support, Support::Supported | Support::Unsupported);
     // No reader takes a member name that is not ASCII.
     now.retain(|name, _| name.is_ascii());
-    for (name, _) in before.iter().filter(|(_, support)| certain(support)) {
-        if !now.get(name).is_some_and(certain) {
+    for (name, support) in before.iter().filter(|(_, support)| certain(support)) {
+        let can_be_tried = name == "interrupt" && *support == Support::Supported;
+        if !can_be_tried && !now.get(name).is_some_and(certain) {
             now.insert(name.clone(), Support::Unsupported);
         }
     }

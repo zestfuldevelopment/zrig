@@ -12,7 +12,26 @@ public struct InterruptWords: Equatable, Sendable {
     public let wayOut: String?
 }
 
+/// What the button that stops a turn says.
+public struct StopButton: Equatable, Sendable {
+    public let label: String
+    /// To read before pressing it, if it is only an attempt.
+    public let note: String?
+}
+
 extension Checkpoint {
+    /// Unless somebody has seen this version of the provider stop, a person can only try,
+    /// and should not rely on it (RIG-PRV-004). The label stays while the run goes on.
+    public var stopButton: StopButton {
+        let run = state.run.flatMap { $0.status == .ready ? $0 : nil }
+        guard let run, run.capabilities["interrupt"] != .supported, run.capabilities["interrupt"] != .unsupported
+        else { return StopButton(label: "Stop", note: nil) }
+        let offered = controls.actions.contains { if case .interrupt = $0 { true } else { false } }
+        return StopButton(
+            label: "Try to stop",
+            note: offered ? "zrig has not checked whether this provider version stops" : nil)
+    }
+
     public var interruptWords: InterruptWords? {
         guard let turn = state.turns.last, let interrupt = turn.interrupts.last else { return nil }
         let current = sync == .live

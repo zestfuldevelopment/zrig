@@ -1,5 +1,6 @@
 zrig · connected · idle · ‹Long session› · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 ! UNTESTED provider version ‹1.2.0› on ‹linux-aarch64›
 ! The turn failed.
 ! unsupported event ×2 ‹future.note›
@@ -27,9 +28,8 @@ command:
   the provider has not confirmed it
 
 
-
 > _
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details · Ctrl-J new line
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

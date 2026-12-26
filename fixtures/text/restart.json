@@ -1,0 +1,50 @@
+{
+ "about": "What is said once a provider was started anew (RIG-SES-003, RIG-REN-001), the same words in every view; a view may put its own mark before them. `started_again` stands in the conversation at `fresh_start`. `lost_turn` takes the place of the words about a lost latest turn when the latest run is a later one than the turn's and has no `continues`. `send` says that a message would be taken now; otherwise none is asked for. `provider` is the label of the latest run, or null without a run. It is drawn as `inline` in untrusted.json, cut as in usage.json (if longer than 48 Unicode scalar values, the first 47 and '\u2026'), and put between \u2039 and \u203a. With no label, or one that is blank when drawn, it is 'The provider', without the marks.",
+ "started_again": [
+  {
+   "name": "a label",
+   "provider": "Example Provider",
+   "words": "\u2039Example Provider\u203a was started again here. It doesn't know anything above this line."
+  },
+  {
+   "name": "no run",
+   "provider": null,
+   "words": "The provider was started again here. It doesn't know anything above this line."
+  },
+  {
+   "name": "a blank label",
+   "provider": "   ",
+   "words": "The provider was started again here. It doesn't know anything above this line."
+  },
+  {
+   "name": "a label cannot close its own marks or act on the screen",
+   "provider": "a\u203a\u202eb\nc",
+   "words": "\u2039a<U+203A><U+202E>b<U+000A>c\u203a was started again here. It doesn't know anything above this line."
+  },
+  {
+   "name": "a long label is cut",
+   "provider": "An Example Provider With A Name That Goes On And On Past The Limit",
+   "words": "\u2039An Example Provider With A Name That Goes On An\u2026\u203a was started again here. It doesn't know anything above this line."
+  }
+ ],
+ "lost_turn": [
+  {
+   "name": "a message is taken",
+   "provider": "Example Provider",
+   "send": true,
+   "words": "This turn was lost, and zrig doesn't know what it did last. Check your files. \u2039Example Provider\u203a doesn't remember this conversation, so say again what you need."
+  },
+  {
+   "name": "no message is taken yet",
+   "provider": "Example Provider",
+   "send": false,
+   "words": "This turn was lost, and zrig doesn't know what it did last. Check your files. \u2039Example Provider\u203a doesn't remember this conversation."
+  },
+  {
+   "name": "no label",
+   "provider": "",
+   "send": true,
+   "words": "This turn was lost, and zrig doesn't know what it did last. Check your files. The provider doesn't remember this conversation, so say again what you need."
+  }
+ ]
+}

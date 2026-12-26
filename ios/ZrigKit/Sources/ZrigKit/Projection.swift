@@ -353,7 +353,8 @@ extension SessionState {
         guard let turn = turns.last(where: { $0.id == id }) else { return .unknownTurn }
         if turn.outcome != nil { return .turnEnded }
         guard run?.status == .ready, run?.id == turn.run else { return .notReady }
-        guard run?.capabilities["interrupt"] == .supported else { return .unsupported }
+        // This takes a clear no. If nobody has checked that it works, views say so.
+        if run?.capabilities["interrupt"] == .unsupported { return .unsupported }
         // Only if every earlier attempt failed or takes long is there a reason for another.
         let another = turn.interrupts.allSatisfy {
             $0.delayed == true || $0.dispatch?.status == .refused || $0.dispatch?.status == .unresolved

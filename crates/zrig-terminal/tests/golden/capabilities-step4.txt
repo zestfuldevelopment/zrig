@@ -1,19 +1,18 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
-│ make install
-approval needed (2 of 4):
-file change:
-│ update
-path:
+! This session doesn't say which mode it runs in.
+! It is not known whether the provider has a sandbox.
 │ src/main.rs
 diff:
 │ -a
 │ +b
+! It is not known whether the provider has a sandbox.
 approval needed (3 of 4):
 tool:
 │ deploy
 input:
 │ {"to":"test"}
+! It is not known whether the provider has a sandbox.
 question (4 of 4):
 question 1 of 1:
 │ Go on?
@@ -25,16 +24,17 @@ command:
   │ Allow once
   sent; the provider does not confirm receipt
 == your answer to the approval (1 of 4) ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
-Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C interrupt (unchecked) · Ctrl-Q leave · Tab answer
+Ctrl-O details
 --- offered ---
+{"kind":"interrupt","turn":"trn_1"}
 {"kind":"decide","request":"req_1","revision":1}
 {"kind":"decide","request":"req_2","revision":1}
 {"kind":"decide","request":"req_3","revision":1}
 {"kind":"decide","request":"req_4","revision":1}
 --- blocked ---
 {"kind":"submit","reason":"busy"}
-{"kind":"interrupt","turn":"trn_1","reason":"unsupported"}

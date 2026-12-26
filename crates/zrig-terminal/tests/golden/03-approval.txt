@@ -1,4 +1,6 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
+Asks before edits, except what your own rules or hooks allow.
+! It is not known whether the provider has a sandbox.
 you:
 │ Clean the build directory.
 assistant:
@@ -10,15 +12,13 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
-
-
-
+! It is not known whether the provider has a sandbox.
 
 
 
 == your answer to the approval ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
 Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details

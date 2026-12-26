@@ -221,7 +221,9 @@ struct Running {
     id: u64,
     live: bool,
     ready: bool,
-    interrupts: bool,
+    /// What it says about interrupts. Only a clear no rules one out, and only a clear
+    /// yes promises that one works.
+    interrupts: Option<Support>,
     approvals: bool,
     sandbox: Option<Sandbox>,
     directory: Option<String>,
@@ -477,6 +479,12 @@ impl Model {
                 format!("{id} ended as {ending:?} and is shown as {shown:?}")
             })?;
         }
+        let shown = state.run.as_ref();
+        let shown = shown.and_then(|run| run.capabilities.get("interrupt"));
+        let said = self.run.as_ref().and_then(|run| run.interrupts.as_ref());
+        check(shown == said, || {
+            format!("interrupts are {said:?}, and are shown as {shown:?}")
+        })?;
         for request in &state.requests {
             let known = self.requests.get(&request.id);
             let status = known.map(|r| r.status);
@@ -690,6 +698,7 @@ impl Model {
         self.seen.push(match (&expected, body) {
             (Outcome::Accepted, CommandBody::Submit(_)) => "message accepted",
             (Outcome::Accepted, CommandBody::Decide(_)) => "decision accepted",
+            (Outcome::Accepted, _) if self.unchecked() => "interrupt accepted, though unchecked",
             (Outcome::Accepted, _) => "interrupt accepted",
             (Outcome::Rejected { reason }, _) => match reason {
                 Reason::NotReady => "rejected: not ready",
@@ -762,9 +771,16 @@ impl Model {
         check(good, || format!("{id} is {body:?} and has {bodies:?}"))
     }
 
+    /// Nobody has seen an interrupt work in this run.
+    fn unchecked(&self) -> bool {
+        let run = self.run.as_ref();
+        run.is_none_or(|run| run.interrupts != Some(Support::Supported))
+    }
+
     /// The table "Order of the checks".
     fn outcome(&self, body: &CommandBody) -> Outcome {
         let ready = self.run.as_ref().is_some_and(|run| run.live && run.ready);
+        let interrupts = self.run.as_ref().and_then(|run| run.interrupts.as_ref());
         let reason = match body {
             CommandBody::Submit(_) => {
                 // Only a message can hold up the next one.
@@ -783,9 +799,7 @@ impl Model {
                 None => Some(Reason::UnknownTurn),
                 Some(turn) if !turn.active => Some(Reason::TurnEnded),
                 _ if !ready => Some(Reason::NotReady),
-                _ if !self.run.as_ref().is_some_and(|run| run.interrupts) => {
-                    Some(Reason::Unsupported)
-                }
+                _ if interrupts == Some(&Support::Unsupported) => Some(Reason::Unsupported),
                 Some(turn) => {
                     let mut earlier = turn.interrupts.iter().map(|id| &self.dispatches[id]);
                     let again = earlier.all(|given| given.late || given.failed());
@@ -863,7 +877,7 @@ impl Model {
                     id: e.run,
                     live: true,
                     ready: false,
-                    interrupts: false,
+                    interrupts: None,
                     approvals: true,
                     sandbox: None,
                     directory: e.directory.clone(),
@@ -887,7 +901,7 @@ impl Model {
                 let run = run.ok_or("a run is ready that is not live")?;
                 let support = |name: &str| e.capabilities.get(name);
                 run.ready = true;
-                run.interrupts = support("interrupt") == Some(&Support::Supported);
+                run.interrupts = support("interrupt").cloned();
                 run.approvals = support("command_approval") != Some(&Support::Unsupported);
                 run.sandbox = e.sandbox.clone();
                 check(run.goes_on.is_some() || !e.continues, || {

@@ -1,5 +1,5 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
-│ +b
+! This session doesn't say which mode it runs in.
 approval needed (3 of 8):
 ! This version of zrig does not know all of this request, so it cannot
    be answered here. A newer version can answer it.
@@ -25,8 +25,8 @@ approval needed (8 of 8):
 command:
 │ make i
 == your answer to the approval (1 of 8) ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
 Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details

@@ -1,9 +1,9 @@
 zrig · connected · idle · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 ! Interrupt acknowledged; the turn was interrupted; tools may still be
    running.
 ! unsupported event ×3 ‹item.ended›
 ! unsupported event ×1 ‹item.delta›
-  │ make test
 tool [stopped by a person · exit 0] command
   │ make docs
 tool [stopped at its time limit] command
@@ -29,7 +29,7 @@ assistant (cut off):
 tool [still running, turn ended] command
   │ make serve
 > _
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details · Ctrl-J new line
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

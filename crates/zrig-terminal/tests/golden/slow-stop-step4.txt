@@ -1,8 +1,8 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 question:
 question 1 of 1:
 │ Go on?
-
 
 
 

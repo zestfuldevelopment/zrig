@@ -2,8 +2,8 @@ zrig · revoked · was idle · ‹Fake provider›
 ! REVOKED: this client's access was removed. Nothing can be sent. This
    is the last state received.
 ! It is not known who decides approvals in this run.
-
-
+! This session doesn't say which mode it runs in.
+! It is not known whether the provider has a sandbox.
 
 
 
@@ -29,7 +29,7 @@ zrig · revoked · was idle · ‹Fake provider›
 
 
 > (not connected)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"closed"}

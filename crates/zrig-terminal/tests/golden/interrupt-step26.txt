@@ -1,17 +1,17 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
-  withdrawn without an answer: the turn was interrupted
-approval needed:
-command:
+! This session doesn't say which mode it runs in.
+! It is not known whether the provider has a sandbox.
 │ make install
+! It is not known whether the provider has a sandbox.
 approval request:
 command:
 │ make install
-  withdrawn without an answer: the turn was interrupted
+  withdrawn without an answer: someone asked to stop the turn
 approval request:
 command:
 │ make install
-  withdrawn without an answer: the turn was interrupted
+  withdrawn without an answer: someone asked to stop the turn
 approval request:
 command:
 │ make install
@@ -25,8 +25,8 @@ command:
 │ make install
   withdrawn without an answer: the turn ended
 == your answer to the approval ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
 Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details

@@ -1,5 +1,6 @@
 zrig · connected · working · ‹Demo› · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 you:
 │ Remove the build directory
 assistant:
@@ -27,9 +28,8 @@ in directory:
 
 
 
-
 > (wait until this has finished)
-Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C interrupt · Ctrl-Q leave · Ctrl-O details
 --- offered ---
 {"kind":"interrupt","turn":"trn_1"}
 --- blocked ---

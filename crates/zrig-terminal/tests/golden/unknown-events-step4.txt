@@ -1,5 +1,7 @@
 zrig · connected · idle · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
+! It is not known whether the provider has a sandbox.
 ! unsupported event ×2 ‹future.note›
 item ‹future_kind›:
 │ Shown as text
@@ -26,10 +28,8 @@ item ‹future_kind›:
 
 
 
-
-
-> _
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+> _  Type a message, Enter sends. Ctrl-J: new line.
+Ctrl-C/Ctrl-Q leave · Ctrl-O details · Ctrl-J new line
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

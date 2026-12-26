@@ -2,10 +2,13 @@ zrig · connected · idle · ‹Fake provider›
 ! The provider exited.
 ! If `zrig` started this host, you can start over: leave, then run
   `zrig` again. The new start doesn't know this conversation.
+! The mode ‹something new› isn't known to this version of zrig.
 you:
 │ Call the project Kiwi.
 assistant:
 │ Done. It is called Kiwi.
+! ‹Fake provider› was started again here. It doesn't know anything
+  above this line.
 you:
 │ What is the project called?
 assistant:
@@ -25,11 +28,8 @@ assistant:
 
 
 
-
-
-
 > (the provider is not ready)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"not_ready"}

@@ -1,7 +1,7 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! The provider may approve actions itself, without asking.
+! This session doesn't say which mode it runs in.
 ! NO SANDBOX: whatever is allowed runs with your own access.
-│ make install
 ! NO SANDBOX: whatever is allowed runs with your own access.
 approval needed (2 of 5):
 command:
@@ -25,8 +25,8 @@ command:
   provider's access, so it cannot be allowed here. A newer version may
   be able to allow it.
 == your answer to the approval (1 of 5) ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
 Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details

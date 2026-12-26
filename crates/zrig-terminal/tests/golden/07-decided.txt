@@ -1,4 +1,6 @@
 zrig · connected · working · ‹Fake provider›
+Asks before edits, except what your own rules or hooks allow.
+! It is not known whether the provider has a sandbox.
 you:
 │ Clean the build directory.
 assistant:
@@ -17,11 +19,9 @@ in directory:
 tool [running] command
   │ cargo test --workspace
   (output lines: 1; Ctrl-O shows details)
-
-
 * Events were lost on the way, so they were asked for again.
 > (wait until this has finished)
-Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C interrupt · Ctrl-Q leave · Ctrl-O details
 --- offered ---
 {"kind":"interrupt","turn":"turn-1"}
 --- blocked ---

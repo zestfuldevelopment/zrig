@@ -117,7 +117,9 @@ impl Terminal {
     pub fn until(&self, needle: &str) -> String {
         let until = Instant::now() + PATIENCE;
         loop {
-            let text = self.text();
+            // `zrig` breaks a long sentence between words and sets the rest in by six
+            // spaces. Read it as the one sentence that it is.
+            let text = self.text().replace("\n      ", " ");
             if text.contains(needle) {
                 return text;
             }

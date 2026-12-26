@@ -1,14 +1,14 @@
 zrig · connected · idle · ‹Fake provider›
 ! The provider is starting.
+! This session doesn't say which mode it runs in.
 notice:
 │ The provider is signed out.
 question:
 question 1 of 1:
 │ Go on?
   withdrawn without an answer: the provider run ended
-
-
-
+! ‹Fake provider› was started again here. It doesn't know anything
+  above this line.
 
 
 
@@ -29,7 +29,7 @@ question 1 of 1:
 
 
 > (the provider is not ready)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"not_ready"}

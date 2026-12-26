@@ -61,6 +61,8 @@ If a phone may connect, `phone.json` in the session directory, which only the us
 
 The demo is in `zrig/scripted` beside `sessions`, with the scripted provider's own count in `scripted.provider.txt` and an empty folder, `scripted.work`, as its project. That provider waits 3 s before each step, long enough to leave in the middle of a turn. `zrig demo` says on standard error that the provider is scripted. The line at the top of the screen names the provider of the run, so nobody takes what the script shows for real work.
 
+The line at the top also ends with the folder that the run works in, where the run names it (RIG-SES-003): quoted like any text from outside, and cut at the front, because the end says the most. With less than 16 columns left for a longer name, the folder has the next row to itself. Plain mode says it once, and again if a later run works elsewhere. The demo names none.
+
 No view can start another run. So once a run has ended, however it ended, the view names the way to a new one (RIG-LIFE-001). After a run that has ended, that is: leave, then run `zrig` again, which asks before it starts the provider in the same host. A provider that hasn't finished starting makes no room for another, so there it is: leave, run `zrig stop`, then `zrig`. The view also says that the new start doesn't know this conversation: the session is kept, and the new provider run begins without it. It says "if `zrig` started this host", because these commands reach no other, and it says it only while the view is current. A lost turn asks for the message again only while sending is offered.
 
 The program that opens a view hands it the commands that start over (`Here`): `zrig stop` and `zrig` for the session of a folder, `zrig demo stop` and `zrig demo` for the demo. A view names only commands it was handed. `zrig attach` hands over none, because who started that host is not known.
@@ -83,7 +85,7 @@ Width comes from `unicode-width`, grapheme boundaries from `unicode-segmentation
 
 ## Provider text
 
-Every string in the state may come from a provider or the network. It reaches a row only through the functions in `text.rs`; `paint` and plain mode replace anything invisible that got past them.
+Every string in the state may come from a provider or the network. It reaches a row only through the functions in `text.rs`; `paint` and plain mode replace anything invisible that got past them. The examples in `fixtures/text/untrusted.json` are read by this view's tests and by the phone's.
 
 - **Controls are spelled out.** C0, C1, DEL, line and paragraph separators, bidirectional overrides and isolates, and other invisible characters appear as `<U+XXXX>`. A lone carriage return counts as a control.
 - **Colour is dropped, except where a person approves it.** Well-formed colour (SGR) sequences are removed from messages and tool output. In the operation a request asks about nothing is removed: every invisible or look-blank character is spelled out, including joiners, tabs and unusual spaces. Nothing of it is clipped either: a tool name or kind of file change is wrapped in full and counts towards what has to be read.
@@ -99,15 +101,26 @@ An approval is hard to take back, so it takes deliberate input.
 - The whole request must have been written out, and 500 ms must have passed since its last unseen rows were; the choice must have been marked for 100 ms. So type-ahead and pasted keystrokes decide nothing, however slow the terminal. A key pressed before then is refused even if it is taken afterwards. A resize starts the reading again. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
 - The whole request must have been scrolled into view. Where the card of a request goes on below the screen, a line above the panel says so.
 - Some terminals reorder right-to-left letters, and what stands between them: a command that moves one Hebrew-named file to another can read with the two names swapped. So where an operation holds a character whose direction class is R, AL or AN, the card shows the whole operation a second time, with each such character and the marks on it written as `<U+XXXX>` (RIG-AUTH-003). Nothing in that copy can be reordered.
-- A key meant for an answer is never sent as a message. While a request waits, the message line takes no typing; what was written before it stays. When a request that was on screen stops waiting without an answer from here, because another device answered or stopped the turn, or after `Ctrl-C`, typing stays off until `Esc`. In plain mode a message needs `say`, so a stray line sends nothing.
-- The options are the ones `offered()` in core lists, numbered in that order. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant.
+- A key meant for an answer is never sent as a message. While a request waits, the message line takes no typing; what was written before it stays. When a request that was on screen stops waiting without an answer from here, because another device answered or stopped the turn, or after `Ctrl-C` here once an answer was begun, typing stays off until `Esc`. In plain mode a message needs `say`, so a stray line sends nothing.
+- An `Enter` that comes before all of a request has been on the screen confirms nothing: the view goes to the first row not seen and marks it, and takes the mark off the choice, so that pressing `Enter` again leads nowhere.
+- The options are the ones `offered()` in core lists. They are numbered in one order whatever the provider's: allow, deny, deny and end the turn, the narrower scope first. Nothing is marked until a person marks it, and an answer names the choice by its ID. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant; a label that only repeats our words is left out.
 - A request that widens access, that does not say how its adapter knows it does not, or whose reason the run's sandbox does not bear out, cannot be allowed: the view says why, offers no choice and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too. No request is ever called safe.
 - If that reason is new to this version, the denial can still be chosen and nothing else. The host may be a newer one that waits for a person (RIG-AUTH-003, RIG-EVT-003).
 - A request of a newer host can hold something that this version does not know. Then the view says so before the rest, offers no choice and says nothing about its access. It still says so once another device has answered (RIG-AUTH-003, RIG-EVT-003).
 - A decision repeats the request ID, revision and digest of what was shown. A new revision clears the choice.
 - A file change that also moves a file shows both paths.
-- When the run says it has no sandbox, the session and each waiting approval say that whatever is allowed runs with the user's own access. A tool that the sandbox never covers is marked as running outside it. If a sandbox warning first appears after a request was shown, the request has to be read again: plain mode gives it a new number.
+- When the run says it has no sandbox, the session and each waiting approval say that whatever is allowed runs with the user's own access. When a ready run does not say whether it has one, they say that this is not known, in the words the phone uses. Plain mode says this of the session once, not with every change of the banners. A tool that the sandbox never covers is marked as running outside it. If a sandbox warning first appears after a request was shown, the request has to be read again: plain mode gives it a new number.
 - When the run says the provider may approve in the user's place, or does not say who decides approvals, the view says so.
+- **A line says in what mode the latest run was started,** for as long as the session is open, also once the run has ended and in a stopped session that is only read (RIG-AUTH-003). The app uses the same words; both read them from `fixtures/text/mode.json`. A word that this version does not know is shown as any text from outside, quoted, without control characters and clipped.
+
+  | Mode | Line |
+  | --- | --- |
+  | `edits` | Asks before edits, except what your own rules or hooks allow. |
+  | `reads_and_edits` | Reads files by itself, also outside the project. Asks before edits, except what your own rules or hooks allow. |
+  | `sandbox` | Edits files and runs commands in its sandbox without asking. |
+  | Another word | The mode ‹…› isn't known to this version of zrig. |
+  | None, although a run has started | This session doesn't say which mode it runs in. |
+  | No run has started yet | No line |
 - Several questions are answered one at a time, each shown before it can be answered. A secret cannot be given here.
 - A request whose turn was interrupted or is over offers no choices, and the view says why.
 - While the state is not current (catching up, gap, resync, disconnected, closed) or holds an unsupported event that cannot be skipped, core blocks every action, interrupt included. The view says why.
@@ -116,7 +129,13 @@ An approval is hard to take back, so it takes deliberate input.
 
 ## What became of things
 
-Core keeps what was decided, whether the provider took it and what the operation did apart, and so does the view. A provider that only closed a request is not said to have used the answer. A tool says [how it ended](session-protocol.md#how-an-item-ends), and what stopped it only if the provider said so. An outcome that this version does not know is quoted. For interrupts the latest attempt is shown, with a count of earlier refused and unresolved ones, and with a warning as long as a tool of that turn may still be running. A run on a provider version and system that nobody tested is marked as untested.
+Core keeps what was decided, whether the provider took it and what the operation did apart, and so does the view. A provider that only closed a request is not said to have used the answer. Once a tool's own line says how it ended, the answered approval about it is one sentence under that line, such as "You allowed this once." (`fixtures/text/answered.json`, for the phone too). It does not say that anything ran. The whole card stays in the details, and wherever it holds something that counts: an end that is not known, an answer that the provider may not have, a tool that did something although it was denied, or an operation other than the one asked about. A tool says [how it ended](session-protocol.md#how-an-item-ends), and what stopped it only if the provider said so. An outcome that this version does not know is quoted. For interrupts the latest attempt is shown, with a count of the earlier ones by what became of them, and with a warning as long as a tool of that turn may still be running. If the host says that the turn goes on, that comes first, then what the provider answered, then what a person can do: try again if that is offered, or end a host that `zrig` started, with the stop command the view was handed (`Here`); a view that was handed none names none. With it comes that a new start doesn't know the conversation, so nobody gives that up unawares to stop one turn. A question that an interrupt withdrew says that someone asked to stop the turn, because the turn may still run. A run on a provider version and system that nobody tested is marked as untested.
+
+## After a new start
+
+A provider that was started anew has never heard of what is still on the screen (RIG-SES-003, RIG-REN-001). The conversation says so where it happened, at the state's `fresh_start`. If the latest turn was lost in an earlier run, and the latest run does not go on with that one's session, the words about the turn say that the provider doesn't remember the conversation, and ask to say again what is needed only while a message would be taken. `fixtures/text/restart.json` has the sentences, for this view and the phone's.
+
+Plain mode prints the warnings again when they change. What it has said of an ended turn it says again only if that says something new, so it does not stand under a newer message as if it were about that one.
 
 ## Commands in flight
 
@@ -140,6 +159,10 @@ A reconnect that the host confirms keeps all of it, unless a request's revision 
 
 A message the host turned down goes back to the composer; if something else is being written there, it is kept and Enter on an empty line brings it back. One whose outcome is unknown does not go back, because sending it again could run it twice. Nothing in flight survives a restart of the client.
 
+## What a session has used
+
+One sentence, for the whole session, out of the way of the work (RIG-COST-001): at the end of the conversation while the details show, and once on leaving the view, in plain mode too. `fixtures/text/usage.json` has its words case by case, and the phone uses the same. The sum is `total_usage` in `zrig-core`. A number that is not whole says "at least", and one that nobody reported says "not reported", never 0. A view that is not up to date says "at least" of every number, because more may have been used. Before a turn has ended the line says that it is not known yet; leaving a session in which no turn ever began says nothing. The cost is the provider's estimate and is called that, with the run's label for its name.
+
 ## Lost events
 
 After a gap or a state that cannot be continued, the client attaches again, once for each cause. `receive` only takes a frame; `recover` then gives the attach to send, so the shared fixtures can stop between the two. The gap itself is over before a full screen is drawn, so the view also says in words that events were lost. Plain mode prints the warning first.
@@ -158,23 +181,42 @@ detach
 
 Requests are numbered as printed, and a new revision gets a new number. An answer is refused unless it arrives at least 500 ms after the output holding that number was written, so `yes |`, or a line prepared in advance, decides nothing. `answer` takes one part per question, separated by `;`: choice numbers, joined by `,` where several may be chosen, or `=words` for a typed answer. `text` answers a single question with the rest of the line.
 
-Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early.
+Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early. The line that says what can be done now has `interrupt (unchecked)` where the full screen has it.
+
+## What zrig does not know
+
+Where the provider sends something that zrig cannot take in, the host writes a notice for each, with names that only its makers can use. The full screen says once in a session that the provider sent something that zrig doesn't know, and shows every notice in full in the details (`fixtures/text/unknown.json`, for the phone too). Plain mode has no details and prints each. Nothing is dropped: one may be the only trace of a request that zrig refused.
+
+## Paths
+
+A path inside the session's folder is shown from there on, as `./src/main.rs`, and a command's directory that is the folder itself as "in the session's folder". That holds only where it leaves no doubt which file is meant: the path starts with the folder as it is written, has no `..` in it, and no part of it below the folder is a link. Everything else is shown whole, and so is every path in the details. A view that does not know the folder on its own machine shows every path whole.
 
 ## Keys
 
 | Key | Effect |
 | --- | --- |
-| `Tab` | Go to the next waiting request, then back to the composer |
+| `Tab` | Go to the next waiting request, then back to the composer. The footer offers it only where it leads to one |
 | `1`–`9`, `↑`, `↓` | Choose |
 | `Space` | Mark or unmark, where a question takes several answers |
 | `Enter` | Confirm a choice, or send the message |
 | `Esc` | Back to the composer |
-| `PgUp`, `PgDn` | Scroll |
-| `Ctrl-O` | Show or hide details: tool input and output, request revisions and IDs, the event position and the session ID |
-| `Ctrl-C` | Interrupt the turn. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
+| `PgUp`, `PgDn` | Scroll. While something goes on below the screen, a line says so |
+| `End` | Go to the newest, while nothing is being typed |
+| `Alt-Enter`, `Ctrl-J` | A new line in what is being typed. Neither sends nor confirms. A terminal that sends the same for `Alt-Enter` as for `Enter` cannot be told apart; `Ctrl-J` works there |
+| `←`, `→`, `Home`, `End` | Move in what is being typed |
+| `Ctrl-O` | Show or hide details: tool input and output, request revisions and IDs, the event position, the session ID and [what the session has used](#what-a-session-has-used) |
+| `Ctrl-C` | Interrupt the turn. `(unchecked)` next to it means that nobody has seen this provider version stop, so it is only an attempt. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
 | `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
 
-A view that closed on `Ctrl-C` would look like a turn that stopped (RIG-CMD-003), so while a turn runs only `Ctrl-Q` and `Ctrl-D` leave. That holds where no interrupt is offered, and while the state is not current and the last one heard had a turn running; it no longer holds once the host has closed for good. While the session is loaded, for the first time or again, over a connection that is there, what is at hand does not say whether a turn runs, so `Ctrl-C` stays then too and says so. Plain mode takes `Ctrl-C` as any program does and ends, and `zrig` says on standard error that the session goes on.
+The line that names these keys takes a second row where it does not fit, so that none of them is cut off (RIG-REN-001).
+
+Where a request stops waiting while a person has it on screen, typing is held back until `Esc`, so that a key meant for the answer is never sent as a message. Not so where their own `Ctrl-C` asked to stop its turn and they had not begun to answer it. Until something has been said in a session, the empty message line says how to send.
+
+A message that was never marked as ended stops being "streaming" once its turn has ended, and reads "cut off here" (`fixtures/text/cut-off.json`). Plain mode prints its last line then. A tool can go on past its turn, so this is not said of one.
+
+A command that zrig refused is its tool's line, with the whole command, and one sentence (`fixtures/text/refused.json`). The card stays in the details, and on the screen where the tool's line does not say that nothing ran, or the command holds letters that a terminal may reorder. Wherever a line can be typed, the footer names `Ctrl-J`, the key for a new line that every terminal sends, as far as it fits.
+
+A view that closed on `Ctrl-C` would look like a turn that stopped (RIG-CMD-003), so while a turn runs only `Ctrl-Q` and `Ctrl-D` leave. That holds where no interrupt is offered, and while the state is not current and the last one heard had a turn running; it no longer holds once the host has closed for good. While the session is loaded, for the first time or again, over a connection that is there, what is at hand does not say whether a turn runs, so `Ctrl-C` stays then too and says so. So it does while the view catches up after a reconnect and the last state heard had no turn running: one may run by now. Plain mode takes `Ctrl-C` as any program does and ends, and `zrig` says on standard error that the session goes on.
 
 ## Connecting a host
 
@@ -194,7 +236,6 @@ The implementation owns the socket. It says `hello`, answers `ping`, delivers th
 ## Limitations
 
 - After a final close the view offers no way to try again; the command has to be started again.
-- A sandbox is warned about only when the run says it has none, or reports a state this version does not know. A run that does not say is not warned about.
 - In the full screen, the tests do not reach approval-like text from a provider, a paste, or a terminal that is slow to write.
 - On Windows, a `zrig` whose output is piped leaves the pipe open in the host it started, so a reader sees no end of input until the host stops.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.

@@ -1,9 +1,12 @@
 zrig · connected · idle · ‹Fake provider›
+! Edits files and runs commands in its sandbox without asking.
 ! NO SANDBOX: whatever is allowed runs with your own access.
 you:
 │ Call the project Kiwi.
 assistant:
 │ Done. It is called Kiwi.
+! ‹Fake provider› was started again here. It doesn't know anything
+  above this line.
 you:
 │ What is the project called?
 assistant:
@@ -25,11 +28,8 @@ assistant:
 
 
 
-
-
-
 > _
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details · Ctrl-J new line
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

@@ -1,5 +1,7 @@
 zrig · connected · idle · ‹Scripted provider›
+Asks before edits, except what your own rules or hooks allow.
 ! Interrupt acknowledged; the turn was interrupted.
+you:
 │ run the tests
 assistant:
 │ I'll run the tests first.
@@ -13,13 +15,7 @@ assistant:
 │ The last ones are running.
 tool [completed] command
   │ make install
-approval request:
-command:
-│ make install
-  answered by you:
-  (allow once)
-  │ allow
-  the provider has it
+  You allowed this once.
 assistant:
 │ That was the last step.
 you:
@@ -28,8 +24,12 @@ assistant:
 │ I'll run the tests first.
 tool [completed] command
   │ make test
+
+
+
+
 > _
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details · Ctrl-J new line
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

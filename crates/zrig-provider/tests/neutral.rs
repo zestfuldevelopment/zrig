@@ -286,7 +286,7 @@ impl Connection for FakeConnection {
                 }
             }
             Operation::Interrupt { .. }
-                if self.capabilities.support(Capability::Interrupt) != Support::Supported =>
+                if self.capabilities.support(Capability::Interrupt) == Support::Unsupported =>
             {
                 self.reject(out, op, Rejection::Unsupported);
             }

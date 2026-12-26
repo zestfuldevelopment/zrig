@@ -1,11 +1,11 @@
 zrig · connected · idle · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 ! Interrupt refused by the provider; the turn completed anyway.
+  Earlier attempts: 1 acknowledged, 1 unresolved.
 question:
 question 1 of 1:
 │ Go on?
-  withdrawn without an answer: the turn was interrupted
-
-
+  withdrawn without an answer: someone asked to stop the turn
 
 
 
@@ -29,7 +29,7 @@ question 1 of 1:
 
 
 > _
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details · Ctrl-J new line
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

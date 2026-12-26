@@ -1,11 +1,11 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
+! It is not known whether the provider has a sandbox.
 approval needed:
 command:
 │ make install
-
-
-
+! It is not known whether the provider has a sandbox.
 
 
 
@@ -25,8 +25,8 @@ command:
 
 
 == your answer to the approval ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
 Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
