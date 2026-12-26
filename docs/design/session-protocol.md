@@ -11,7 +11,7 @@ One host process runs a provider session. A terminal and a phone show it and act
 | `crates/zrig-bridge` | [What an adapter reports](bridge.md), translated for the session logic, and back |
 | `fixtures/protocol/v0` | Examples for Rust and Swift, with the expected result of each step |
 
-Every entry in the verification matrix stays Pending. Version 0 can still change in incompatible ways until ZH-M0 is accepted.
+The [verification matrix](../verification-matrix.md) says which checks have passed. Version 0 can still change in incompatible ways until zrig's first public release. A session that is already on disk stays readable or is refused with a reason. [RIG-CFG-002](../requirements.md#rig-cfg-002) also asks for a format version, and that an unknown one be refused without changing the data.
 
 ## Who does what
 
