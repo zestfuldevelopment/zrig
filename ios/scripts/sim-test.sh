@@ -3,7 +3,9 @@
 # script creates if needed, boots, and shuts down. It touches no other device,
 # and does not start while that one is running.
 # Screenshots and the result bundle are left in $ZRIG_BUILD (default ios/.build).
-# ZRIG_TESTS runs only the tests it names, such as ZrigAppUITests/HostTests.
+# ZRIG_TESTS runs only the tests it names, such as ZrigAppUITests/HostTests, and
+# ZRIG_SKIP_TESTS all but those it names. ZRIG_PART, such as -long, goes into the
+# names of what is left, so that a second run keeps what the first one left.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 build=${ZRIG_BUILD:-$PWD/.build}
@@ -23,14 +25,16 @@ fi
 trap 'xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true' EXIT
 xcrun simctl bootstatus "$udid" -b
 
-result=$build/ZrigApp.xcresult
-rm -rf "$result" "$build/screenshots"
+part=${ZRIG_PART:-}
+result=$build/ZrigApp$part.xcresult
+rm -rf "$result" "$build/screenshots$part"
 status=0
-log=$build/ui-test.log
+log=$build/ui-test$part.log
 started=$(date '+%Y-%m-%d %H:%M:%S')
 xcodebuild test -project ZrigApp/ZrigApp.xcodeproj -scheme ZrigApp \
   -destination "id=$udid" -derivedDataPath "$build/derived" \
-  -resultBundlePath "$result" -jobs 6 ${ZRIG_TESTS:+"-only-testing:$ZRIG_TESTS"} 2>&1 | tee "$log" || status=$?
+  -resultBundlePath "$result" -jobs 6 ${ZRIG_TESTS:+"-only-testing:$ZRIG_TESTS"} \
+  ${ZRIG_SKIP_TESTS:+"-skip-testing:$ZRIG_SKIP_TESTS"} 2>&1 | tee "$log" || status=$?
 
 # Taps the simulator lost and a test made again, typed text that showed late, a
 # keyboard that never got ready, and what the app recorded before a test failed.
@@ -45,12 +49,12 @@ fi
 
 # How long each test took, and where the app's main thread answered nobody for
 # more than two seconds (MainThreadWatch). A report, which fails nothing.
-pauses=$build/app-pauses.ndjson
+pauses=$build/app-pauses$part.ndjson
 xcrun simctl spawn "$udid" log show --style ndjson --start "$started" \
   --predicate 'subsystem == "dev.zestful.zrig.mobile" AND category == "stall"' >"$pauses" || true
 # And, on top, each failed test whose record holds a loss of focus that nothing
 # explains. That record is kept in a file of its own, for CI to upload (ZRIG-91).
-kept=${RUNNER_TEMP:-$build}/focus-lost.txt
+kept=${RUNNER_TEMP:-$build}/focus-lost$part.txt
 rm -f "$kept"
 record=$(python3 -I scripts/ui_record.py "$log" "$pauses" "$kept") || record="ZRIG-STALL: the record could not be read"
 printf '%s\n' "$record"
@@ -59,11 +63,11 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
 fi
 
 if [ -d "$result" ]; then
-  xcrun xcresulttool export attachments --path "$result" --output-path "$build/screenshots" || true
+  xcrun xcresulttool export attachments --path "$result" --output-path "$build/screenshots$part" || true
 fi
 
-# The shared fixtures on the simulator that is already up, unless only some UI
-# tests were asked for.
+# The shared fixtures on the simulator that is already up, unless ZRIG_TESTS asked
+# for only some UI tests.
 if [ -z "${ZRIG_TESTS:-}" ]; then
   scripts/sim-replay.sh "$udid" || status=1
 fi
