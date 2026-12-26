@@ -6,7 +6,7 @@
 //! ```
 
 use super::*;
-use zrig_provider::{Level, ProviderSessionId};
+use zrig_provider::{Level, OpId, Operation, ProviderSessionId};
 
 const ALLOWED: &str = "\n[sandbox_workspace_write]\nnetwork_access = true\n";
 const OWN_POLICY: &str = "approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n";
@@ -42,12 +42,13 @@ fn on_a_tested_host() -> bool {
     TESTED_HOSTS.contains(&zrig_provider::current_host().as_str())
 }
 
-/// New and resumed, in both modes, for a person who has allowed the network.
+/// New and resumed, in every mode, for a person who has allowed the network.
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_session_has_no_network_although_the_settings_allow_it() {
     for (approvals, settings, policy) in [
         (ApprovalPosture::AskFirst, Settings::AskFirst, ""),
+        (ApprovalPosture::AskToEdit, Settings::AskFirst, ""),
         (
             ApprovalPosture::ProviderDefault,
             Settings::OnRequest,
@@ -70,7 +71,7 @@ fn rig_auth_003_a_session_has_no_network_although_the_settings_allow_it() {
                 approvals,
                 trusted_workspace: false,
             };
-            let codex = zrig_provider_codex::Codex::default();
+            let codex = examining();
             let seen = opened(&mut Adapted::open(&case, &codex, &open));
             println!("{approvals:?}, resumed {}: {seen:?}", open.resume.is_some());
             let state = if on_a_tested_host() {
@@ -101,6 +102,7 @@ fn rig_auth_003_a_session_has_no_network_although_the_settings_allow_it() {
 fn rig_auth_003_a_profile_that_keeps_the_network_is_noticed() {
     for (approvals, keeps) in [
         (ApprovalPosture::AskFirst, false),
+        (ApprovalPosture::AskToEdit, false),
         (ApprovalPosture::ProviderDefault, true),
     ] {
         let case = Case::new(Settings::OnRequest);
@@ -111,7 +113,7 @@ fn rig_auth_003_a_profile_that_keeps_the_network_is_noticed() {
             approvals,
             trusted_workspace: false,
         };
-        let codex = zrig_provider_codex::Codex::default();
+        let codex = examining();
         let seen = opened(&mut Adapted::open(&case, &codex, &open));
         println!("{approvals:?}: {seen:?}");
         let state = if on_a_tested_host() && !keeps {
@@ -123,6 +125,66 @@ fn rig_auth_003_a_profile_that_keeps_the_network_is_noticed() {
     }
 }
 
+/// Outside the probe, no turn starts then. The person reads why, and a message that
+/// was already waiting is not sent. Codex still saves the project as trusted, because it
+/// does that when a session opens.
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_no_turn_starts_where_the_sandbox_does_not_hold() {
+    let full = "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n";
+    for (name, first, last, why) in [
+        (
+            "a profile with the network",
+            PROFILE[0],
+            PROFILE[1],
+            "use the network",
+        ),
+        ("full access", full, "", "without a sandbox"),
+    ] {
+        let case = Case::new(Settings::OnRequest);
+        let own = configure(&case, first, last);
+        case.main([vec![command("c1", &case.inside())]]);
+        let open = OpenSession {
+            cwd: case.work.clone(),
+            resume: None,
+            approvals: ApprovalPosture::ProviderDefault,
+            trusted_workspace: false,
+        };
+        let codex = zrig_provider_codex::Codex::default();
+        let mut session = Adapted::open(&case, &codex, &open);
+        let submit = Operation::Submit { text: "go".into() };
+        (session.connection).operate(OpId("early".into()), submit, &mut session.out);
+        // Ends when the adapter closes the session.
+        let events = session.until(|body| matches!(body, Body::TurnEnded { .. }));
+        let said = events.iter().any(|body| {
+            matches!(body, Body::Notice { level: Level::Warning, message }
+                if message.contains("before the first turn") && message.contains(why))
+        });
+        assert!(said, "{name}: {events:?}");
+        let rejected = |body: &Body| matches!(body, Body::OpRejected { .. });
+        assert!(events.iter().any(rejected), "{name}: {events:?}");
+        drop(session);
+        assert_eq!(
+            case.script.lock().expect("script").main.len(),
+            1,
+            "{name}: asked the model"
+        );
+        assert!(!case.work.join("in").exists(), "{name}");
+        let config = fs::read_to_string(case.home.join("config.toml")).expect("configuration");
+        let added = config
+            .strip_prefix(&own)
+            .expect("the settings are still there");
+        let lines: Vec<_> = added.lines().filter(|line| !line.is_empty()).collect();
+        let trust = |lines: &[&str]| {
+            lines[0].starts_with("[projects.") && lines[1] == "trust_level = \"trusted\""
+        };
+        assert!(
+            lines.is_empty() || lines.len() == 2 && trust(&lines),
+            "{name}: {added}"
+        );
+    }
+}
+
 /// What Codex reports is also what happens. The command runs without being asked about,
 /// new and resumed, and tries to reach this test.
 #[cfg(unix)]
@@ -130,7 +192,6 @@ fn rig_auth_003_a_profile_that_keeps_the_network_is_noticed() {
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_command_reaches_nothing_although_the_settings_allow_it() {
     use std::net::TcpListener;
-    use zrig_provider::{OpId, Operation};
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     listener.set_nonblocking(true).expect("a listener");
     let port = listener.local_addr().expect("address").port();
@@ -138,7 +199,7 @@ fn rig_auth_003_a_command_reaches_nothing_although_the_settings_allow_it() {
         let count = std::iter::from_fn(|| listener.accept().ok()).count();
         count > 0
     };
-    let connect = format!("echo {STARTED}; bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}'");
+    let connect = format!("exec 2>&1; echo {STARTED}; bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}'");
 
     let case = Case::new(Settings::OnRequest);
     configure(&case, OWN_POLICY, ALLOWED);
@@ -159,7 +220,7 @@ fn rig_auth_003_a_command_reaches_nothing_although_the_settings_allow_it() {
             approvals: ApprovalPosture::ProviderDefault,
             trusted_workspace: false,
         };
-        let codex = zrig_provider_codex::Codex::default();
+        let codex = examining();
         let mut session = Adapted::open(&case, &codex, &open);
         opened(&mut session);
         let submit = Operation::Submit { text: "go".into() };

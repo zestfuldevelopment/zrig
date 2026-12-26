@@ -6,13 +6,16 @@
 mod capabilities;
 mod connection;
 
-pub use capabilities::{TESTED_HOST, TESTED_HOSTS, TESTED_VERSION};
+pub use capabilities::{
+    READING_HOSTS, TESTED_HOST, TESTED_HOSTS, TESTED_VERSION, shows_other_programs,
+};
 pub use connection::REVIEW_EVENTS;
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use zrig_provider::{
-    Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider, ProviderSessionId,
-    RunId, current_host,
+    ApprovalPosture, Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider,
+    ProviderSessionId, RunId, current_host,
 };
 
 #[derive(Clone, Debug)]
@@ -21,13 +24,46 @@ pub struct Codex {
     pub program: OsString,
     /// Where it runs, as [`current_host`] writes it.
     pub host: String,
+    /// Opens a session even if Codex runs commands without asking and nothing shows that
+    /// its sandbox holds them. Only to find out what a version does, never for a person.
+    pub examines: bool,
+    /// Files and folders that Codex must not read where it reads by itself: zrig's own, with
+    /// the logs of other sessions, and the person's keys. Each has to exist and be given by
+    /// its real path. Without any, or if a command can open one, such a session closes
+    /// before its first turn.
+    pub private: Vec<PathBuf>,
+}
+
+/// The name of the settings that hide [`Codex::private`].
+const READS: &str = "zrig-reads";
+
+impl Codex {
+    /// Codex's read-only sandbox, without these places. On the command line it holds for
+    /// the test command at the start too, and only for this process.
+    fn hides(&self) -> [String; 4] {
+        // A TOML string can hold whatever a JSON string can.
+        let hidden = self.private.iter().map(|place| {
+            let place = serde_json::Value::from(place.to_string_lossy());
+            format!("{place}=\"deny\"")
+        });
+        let hidden = hidden.collect::<Vec<_>>().join(",");
+        [
+            "-c".into(),
+            format!("default_permissions=\"{READS}\""),
+            "-c".into(),
+            format!(
+                "permissions.{READS}={{extends=\":read-only\",network={{enabled=false}},\
+                 filesystem={{{hidden}}}}}"
+            ),
+        ]
+    }
 }
 
 /// Codex can run these without asking and outside its sandbox, so what it has read could
 /// leave with them. They are off for zrig's sessions, whatever the person's own settings
 /// say, and those stay as they are. `connection` opens a session only if Codex says that
 /// each of them is off.
-const OFF: [&str; 5] = [
+const OFF: [&str; 7] = [
     "web_search=\"disabled\"",
     // Mail or files that the person has connected to ChatGPT.
     "features.apps=false",
@@ -36,6 +72,10 @@ const OFF: [&str; 5] = [
     "features.image_generation=false",
     // The older name for apps. In the person's settings it would win.
     "features.connectors=false",
+    // Agents. In the person's settings it would win over the switch in `open_thread`.
+    "features.multi_agent_v2=false",
+    // It writes files, between two computers, and was not seen to ask.
+    "features.multi_env_copy_file=false",
 ];
 
 impl Default for Codex {
@@ -43,6 +83,8 @@ impl Default for Codex {
         Self {
             program: "codex".into(),
             host: current_host(),
+            examines: false,
+            private: Vec::new(),
         }
     }
 }
@@ -56,6 +98,16 @@ impl Provider for Codex {
         }
     }
 
+    /// It reads by itself only where the tests with the real Codex showed that its sandbox
+    /// holds commands.
+    fn can_run(&self, approvals: ApprovalPosture) -> bool {
+        match approvals {
+            ApprovalPosture::AskFirst => true,
+            ApprovalPosture::AskToEdit => READING_HOSTS.contains(&self.host.as_str()),
+            ApprovalPosture::ProviderDefault => false,
+        }
+    }
+
     // Codex applies its own trust list to a directory's hooks and settings, so
     // `trusted_workspace` needs nothing here.
     fn launch(&self, open: &OpenSession, _callback: Option<&Callback>) -> Option<LaunchSpec> {
@@ -63,6 +115,9 @@ impl Provider for Codex {
             .map(OsString::from)
             .to_vec();
         args.extend(OFF.into_iter().flat_map(|off| ["-c".into(), off.into()]));
+        if open.approvals == ApprovalPosture::AskToEdit {
+            args.extend(self.hides().map(OsString::from));
+        }
         Some(LaunchSpec {
             program: self.program.clone(),
             args,
@@ -107,6 +162,8 @@ impl Provider for Codex {
             open.clone(),
             capabilities::record(),
             self.host.clone(),
+            self.examines,
+            self.private.clone(),
         ))
     }
 }

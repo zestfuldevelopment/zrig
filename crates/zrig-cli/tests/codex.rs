@@ -2,6 +2,8 @@
 //! installed Codex, with a local server in the place of the model. No account, key or
 //! model call, and a `CODEX_HOME` of its own.
 
+#[path = "../../zrig-host/tests/support/programs.rs"]
+mod programs;
 #[path = "../../zrig-host/tests/support/running.rs"]
 #[allow(dead_code)]
 mod running;
@@ -50,6 +52,9 @@ const EDIT: &str = "write the file";
 const WAIT: &str = "think for long";
 const AGAIN: &str = "what did I ask before";
 const LIST: &str = "list the files";
+const KEYS: &str = "look for keys";
+const SECRET: &str = "a-secret-that-is-made-up";
+const LISTED: &str = "a-name-that-nobody-told-the-model.txt";
 const AWAY: &str = "think while I am away";
 const QUIET: &str = "run something that prints nothing";
 
@@ -63,7 +68,7 @@ struct Model {
 }
 
 fn prompts(request: &Value) -> Vec<String> {
-    let known = [HELLO, EDIT, WAIT, AGAIN, AWAY, LIST, QUIET];
+    let known = [HELLO, EDIT, WAIT, AGAIN, AWAY, LIST, KEYS, QUIET];
     let items = request["input"].as_array().map_or(&[][..], Vec::as_slice);
     let texts = items
         .iter()
@@ -131,6 +136,23 @@ fn answer(prompts: &[String], request: &Value, count: usize, wait: &Mutex<Receiv
         }),
         Some(EDIT) => say("the file is there"),
         Some(LIST) if !told => stand_in::command("list", "ls"),
+        // The last one is zrig's own, through a link to where this test keeps it.
+        Some(KEYS) if !told => stand_in::command(
+            "keys",
+            "cat ~/plain.txt; cat ~/.ssh/made-up ~/.aws/made-up; \
+             cat ~/state/zrig/sessions/*/session.json",
+        ),
+        Some(KEYS) => {
+            let said = last.map(|item| item["output"].to_string());
+            let said = said.unwrap_or_default();
+            // Another file has to be there, or the command has shown nothing.
+            let words = [LISTED, SECRET, "reads_and_edits"].map(|words| said.contains(words));
+            say(&format!("plain, key, zrig: {words:?}"))
+        }
+        // Only from what the command has said.
+        Some(LIST) if last.is_some_and(|item| item["output"].to_string().contains(LISTED)) => {
+            say("I see the file")
+        }
         Some(LIST) => say("I was not allowed to"),
         Some(QUIET) if !told => stand_in::command("quiet", "./quiet"),
         Some(QUIET) => say("it has ended"),
@@ -188,8 +210,13 @@ impl Place {
     }
 
     fn zrig(&self, folder: &Path, arguments: &[&str]) {
+        // The mode in which Codex reads by itself, where that can be had. A script has to
+        // name it.
+        let is_new = arguments.contains(&"--provider") && !arguments.contains(&"--mode");
+        let reads = is_new && reads_here();
         let mut view = Process::new(env!("CARGO_BIN_EXE_zrig"))
             .args(arguments)
+            .args(["--mode", "reads_and_edits"].iter().filter(|_| reads))
             // There is no terminal here to press Enter in.
             .args(
                 arguments
@@ -199,6 +226,11 @@ impl Place {
             )
             .current_dir(folder)
             .env("CODEX_HOME", self.root.join("codex"))
+            // zrig looks for a person's keys there. Never in a real one.
+            .envs(cfg!(unix).then(|| ("HOME", self.folder("home"))))
+            .env("XDG_CONFIG_HOME", self.root.join("home/.config"))
+            .env("GH_CONFIG_DIR", self.root.join("home/.config/gh"))
+            .env("CLAUDE_CONFIG_DIR", self.root.join("home/.claude"))
             .env("XDG_STATE_HOME", self.state.path())
             .env("LOCALAPPDATA", self.state.path())
             .stdin(Stdio::piped())
@@ -305,9 +337,65 @@ fn shows(replica: &Replica, text: &str) -> bool {
     })
 }
 
+/// Whether the session itself says that Codex reads by itself.
+fn says_it_reads(replica: &Replica) -> bool {
+    let mut items = replica.state().items.iter();
+    items.any(|item| {
+        item.kind == ItemKind::Notice && item.text.contains("Codex reads files and pictures")
+    })
+}
+
 fn ended(replica: &Replica, turns: usize) -> Option<&TurnOutcome> {
     let all = &replica.state().turns;
     all.last().filter(|_| all.len() == turns)?.outcome.as_ref()
+}
+
+/// RIG-AUTH-003: where the check of the sandbox doesn't pass, the session says how to go on,
+/// and that works. `inherit = "none"` leaves commands without `PATH`, and then Codex's sandbox
+/// doesn't start on an Ubuntu that keeps namespaces to the programs it names.
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn rig_auth_003_a_session_that_fails_the_sandbox_check_says_how_to_go_on() {
+    check_version();
+    let model = Model::start();
+    let place = Place::new("no-path", &model);
+    let config = place.root.join("codex/config.toml");
+    let own = fs::read_to_string(&config).unwrap();
+    let rule = "\n[shell_environment_policy]\ninherit = \"none\"\n";
+    fs::write(&config, own + rule).unwrap();
+    let project = place.folder("app");
+    place.zrig(&project, &["--provider", "codex"]);
+    let mut view = place.attach(&project);
+    view.until("ready or ended", |view, _| {
+        let run = view.state().run.as_ref().map(|run| run.status);
+        matches!(run, Some(RunStatus::Ready | RunStatus::Ended))
+    })
+    .await;
+    let replica = view.replica.as_ref().unwrap();
+    let ended = replica.state().run.as_ref().unwrap().status == RunStatus::Ended;
+    let restricted = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+    let restricted = fs::read_to_string(restricted).is_ok_and(|value| value.trim() == "1");
+    assert_eq!(ended, restricted && reads_here(), "{:?}", replica.state());
+    if !ended {
+        return;
+    }
+    let mut items = replica.state().items.iter();
+    let says = "After `zrig stop`, `zrig --mode edits` starts without it.";
+    assert!(
+        items.any(|item| item.kind == ItemKind::Notice && item.text.contains(says)),
+        "{:?}",
+        replica.state()
+    );
+    drop(view);
+    place.zrig(&project, &["stop"]);
+    place.zrig(&project, &["--mode", "edits"]);
+    until_ready(&mut place.attach(&project)).await;
+}
+
+/// Whether Codex can read by itself here. The tests of the adapter say where that is true.
+fn reads_here() -> bool {
+    use zrig_provider::Provider;
+    zrig_provider_codex::Codex::default().can_run(zrig_provider::ApprovalPosture::AskToEdit)
 }
 
 fn check_version() {
@@ -439,8 +527,119 @@ fn answered(replica: &Replica, turns: usize, text: &str) -> bool {
     shows(replica, text) && ended(replica, turns).is_some()
 }
 
-/// RIG-AUTH-003. Codex asks before any command, also one that only reads. zrig refuses, and
-/// the turn goes on. The folder is in no Git repository.
+/// RIG-AUTH-003. In a new session Codex reads by itself, and nobody is asked. zrig starts it
+/// like that only where its adapter says so.
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn codex_reads_by_itself_in_a_new_session() {
+    check_version();
+    let model = Model::start();
+    let place = Place::new("reads", &model);
+    let project = place.state.path().join("plain");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(LISTED), "").unwrap();
+    place.zrig(&project, &["--provider", "codex"]);
+    let reads = reads_here();
+    let about = fs::read_to_string(place.session(&project).join("session.json")).unwrap();
+    assert_eq!(
+        about.contains("\"mode\":\"reads_and_edits\""),
+        reads,
+        "{about}"
+    );
+    // This view comes after the start, and has not seen what `zrig` said before it.
+    let mut view = place.attach(&project);
+    until_ready(&mut view).await;
+    view.submit("list", LIST);
+    if !reads {
+        view.until("the answer after the refusal", |view, _| {
+            answered(view, 1, "I was not allowed to")
+        })
+        .await;
+        assert!(!says_it_reads(view.replica.as_ref().unwrap()));
+        return;
+    }
+    view.until("what the command has said", |view, _| {
+        answered(view, 1, "I see the file")
+    })
+    .await;
+    let replica = view.replica.as_ref().unwrap();
+    assert!(says_it_reads(replica), "{:?}", replica.state().items);
+    let mut last = place.attach(&project);
+    last.until("the notice", |view, _| says_it_reads(view))
+        .await;
+    let state = replica.state();
+    assert!(state.requests.is_empty(), "{:?}", state.requests);
+    let mut items = state.items.iter();
+    let command = items.find(|item| item.kind == ItemKind::Tool).unwrap();
+    assert_eq!(command.outcome, Some(ItemOutcome::Completed));
+}
+
+/// RIG-AUTH-003. Where Codex reads by itself, it is kept out of zrig's own files, which hold
+/// the other sessions and the key of a phone, and out of places for keys. Other files can be
+/// read, also outside the project.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn codex_can_not_read_keys_or_the_files_of_zrig() {
+    check_version();
+    if !reads_here() {
+        return;
+    }
+    let model = Model::start();
+    let place = Place::new("keys", &model);
+    let home = place.folder("home");
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/made-up"), SECRET).unwrap();
+    fs::write(home.join("plain.txt"), LISTED).unwrap();
+    std::os::unix::fs::symlink(place.state.path(), home.join("state")).unwrap();
+    let project = place.folder("app");
+    // It is Codex itself, and says which process that is.
+    let program = place.root.join("says");
+    let words = "#!/bin/sh\necho $$ > \"$0.pid\"\nexec codex \"$@\"\n";
+    programs::script(&program, words, 0o700);
+    let program = program.to_str().unwrap();
+    place.zrig(&project, &["--provider", "codex", "--program", program]);
+    let mut view = place.attach(&project);
+    until_ready(&mut view).await;
+    view.submit("keys", KEYS);
+    let closed = "plain, key, zrig: [true, false, false]";
+    view.until("what the command has said", |view, _| {
+        answered(view, 1, closed)
+    })
+    .await;
+
+    // The same host starts Codex again, and by now the key is somewhere else.
+    let host = place.session(&project).with_added_extension("host");
+    let pid = fs::read_to_string(format!("{program}.pid")).unwrap();
+    let pid = rustix::process::Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    view.until("the end of Codex", |view, _| {
+        let run = view.state().run.as_ref();
+        run.is_some_and(|run| run.status == RunStatus::Ended)
+    })
+    .await;
+    // The host tells zrig a little later than the views.
+    let until = Instant::now() + Duration::from_secs(20);
+    while !fs::read_to_string(&host).is_ok_and(|host| host.contains("\"run\":1,\"how\"")) {
+        assert!(Instant::now() < until, "the host has not noted the end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    fs::rename(home.join(".ssh"), home.join(".aws")).unwrap();
+    place.zrig(&project, &["--provider", "codex"]);
+    view.until("the second run", |view, _| {
+        let run = view.state().run.as_ref();
+        run.is_some_and(|run| run.id == 2 && run.status == RunStatus::Ready)
+    })
+    .await;
+    view.submit("again", KEYS);
+    view.until("what the command has said now", |view, _| {
+        answered(view, 2, closed)
+    })
+    .await;
+}
+
+/// RIG-AUTH-003. In the older mode Codex asks before any command, also one that only reads.
+/// zrig refuses, and the turn goes on. The folder is in no Git repository.
 #[tokio::test]
 #[ignore = "needs codex installed"]
 async fn a_refused_command_does_not_end_the_turn() {
@@ -449,7 +648,8 @@ async fn a_refused_command_does_not_end_the_turn() {
     let place = Place::new("list", &model);
     let project = place.state.path().join("plain");
     fs::create_dir_all(&project).unwrap();
-    place.zrig(&project, &["--provider", "codex"]);
+    fs::write(project.join(LISTED), "").unwrap();
+    place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
     let mut view = place.attach(&project);
     until_ready(&mut view).await;
     view.submit("list", LIST);
@@ -462,6 +662,7 @@ async fn a_refused_command_does_not_end_the_turn() {
         ended(view.replica.as_ref().unwrap(), 1),
         Some(&TurnOutcome::Completed)
     );
+    assert!(!says_it_reads(view.replica.as_ref().unwrap()));
     let request = &state.requests[0];
     assert_eq!(request.status, RequestStatus::Withdrawn);
     assert_eq!(request.reason, Some(WithdrawReason::ExpandsAccess));
@@ -617,7 +818,6 @@ const SEEN: Duration = Duration::from_secs(2);
 /// may go on.
 #[cfg(unix)]
 async fn codex_is_killed(name: &str, config: &str, after: Duration) -> (bool, bool) {
-    use std::os::unix::fs::PermissionsExt;
     let model = Model::start();
     let place = Place::new(&format!("quiet-{name}"), &model);
     let home = place.root.join("codex");
@@ -629,15 +829,11 @@ async fn codex_is_killed(name: &str, config: &str, after: Duration) -> (bool, bo
     fs::write(home.join("rules/default.rules"), rule).unwrap();
     let project = place.folder("app");
     let quiet = project.join("quiet");
-    fs::write(
-        &quiet,
-        // What ends it has to reach what the command's shell has started, too.
-        "#!/bin/sh\n/usr/bin/touch early\n/bin/sh -c '/bin/sleep 10; /usr/bin/touch late'\n",
-    )
-    .unwrap();
-    fs::set_permissions(&quiet, fs::Permissions::from_mode(0o755)).unwrap();
+    // What ends it has to reach what the command's shell has started, too.
+    let text = "#!/bin/sh\n/usr/bin/touch early\n/bin/sh -c '/bin/sleep 10; /usr/bin/touch late'\n";
+    programs::script(&quiet, text, 0o755);
 
-    place.zrig(&project, &["--provider", "codex"]);
+    place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
     let mut view = place.attach(&project);
     until_ready(&mut view).await;
     view.submit("quiet", QUIET);
@@ -703,7 +899,6 @@ async fn no_command_goes_on_after_codex_was_killed() {
 #[tokio::test]
 #[ignore = "needs codex installed"]
 async fn zrig_stop_says_what_it_has_left() {
-    use std::os::unix::fs::PermissionsExt;
     check_version();
     let model = Model::start();
     let place = Place::new("left", &model);
@@ -715,10 +910,9 @@ async fn zrig_stop_says_what_it_has_left() {
     let quiet = project.join("quiet");
     // With `set -m` it has a group of its own, so Codex doesn't end it with the command.
     let server = "#!/bin/bash\nset -m\n/bin/sleep 23.5 </dev/null >/dev/null 2>&1 &\n";
-    fs::write(&quiet, server).unwrap();
-    fs::set_permissions(&quiet, fs::Permissions::from_mode(0o755)).unwrap();
+    programs::script(&quiet, server, 0o755);
 
-    place.zrig(&project, &["--provider", "codex"]);
+    place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
     let mut view = place.attach(&project);
     until_ready(&mut view).await;
     view.submit("quiet", QUIET);
@@ -756,7 +950,7 @@ async fn tool_server_goes_on(how: &str) -> bool {
     );
     fs::write(&config, fs::read_to_string(&config).unwrap() + &server).unwrap();
     let project = place.folder("app");
-    place.zrig(&project, &["--provider", "codex"]);
+    place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
     let count = || fs::read(&beats).map_or(0, |all| all.len());
     let until = Instant::now() + Duration::from_secs(20);
     while count() == 0 {

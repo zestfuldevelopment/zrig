@@ -1,6 +1,9 @@
 //! RIG-AUTH-003, ZRIG-56: `--program` starts exactly that file. This test is the program,
 //! so it has no test harness, which would not take a provider's arguments.
 
+#[path = "../../zrig-host/tests/support/programs.rs"]
+mod programs;
+
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -27,13 +30,18 @@ fn main() {
     let bin = project.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let program = bin.join(if cfg!(windows) { "codex.exe" } else { "codex" });
-    fs::copy(env::current_exe().unwrap(), &program).unwrap();
+    programs::copy(env::current_exe().unwrap(), &program);
     let zrig = |arguments: &[&str]| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_zrig"))
             .args(arguments)
             .current_dir(&project)
             .env("HOME", &root)
             .env("USERPROFILE", &root)
+            // zrig looks for a person's keys there too. Never in a real one.
+            .env("XDG_CONFIG_HOME", root.join(".config"))
+            .env("GH_CONFIG_DIR", root.join(".config/gh"))
+            .env("CODEX_HOME", root.join(".codex"))
+            .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
             .env("XDG_STATE_HOME", root.join("s"))
             .env("LOCALAPPDATA", root.join("s"))
             .env("PATH", &bin)

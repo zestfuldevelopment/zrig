@@ -37,8 +37,16 @@ mod agents;
 #[cfg(unix)]
 #[path = "sandbox/file_changes.rs"]
 mod file_changes;
+// The hook is a shell command.
+#[cfg(unix)]
+#[path = "sandbox/hooks.rs"]
+mod hooks;
 #[path = "sandbox/network.rs"]
 mod network;
+// Uses `sh` and links. The mode is not offered on Windows.
+#[cfg(unix)]
+#[path = "sandbox/reads.rs"]
+mod reads;
 #[path = "sandbox/refused.rs"]
 mod refused;
 #[path = "sandbox/resume.rs"]
@@ -919,6 +927,22 @@ fn open_with_the_adapter(case: &Case) -> Vec<Body> {
     Adapted::start(case, &codex, &case.work).until(|body| matches!(body, Body::SessionReady { .. }))
 }
 
+/// The adapter as the probe uses it: also where nothing shows that the sandbox holds.
+fn examining() -> zrig_provider_codex::Codex {
+    zrig_provider_codex::Codex {
+        examines: true,
+        ..zrig_provider_codex::Codex::default()
+    }
+}
+
+/// Something private for the sessions in which it does not matter which place that is.
+fn hiding(case: &Case, mut codex: zrig_provider_codex::Codex) -> zrig_provider_codex::Codex {
+    let private = case.root.join("private");
+    fs::create_dir_all(&private).expect("folder");
+    codex.private = vec![private];
+    codex
+}
+
 /// Codex behind the adapter, asking first, as a host runs it.
 struct Adapted {
     connection: Box<dyn Connection>,
@@ -949,7 +973,17 @@ impl Adapted {
     }
 
     fn open(case: &Case, codex: &zrig_provider_codex::Codex, open: &OpenSession) -> Self {
-        let launch = codex.launch(open, None).expect("a program");
+        Self::started_as(case, codex, codex, open)
+    }
+
+    /// `starts` gives the command line, and `codex` judges what comes of it.
+    fn started_as(
+        case: &Case,
+        starts: &zrig_provider_codex::Codex,
+        codex: &zrig_provider_codex::Codex,
+        open: &OpenSession,
+    ) -> Self {
+        let launch = starts.launch(open, None).expect("a program");
         let mut child = Codex::spawn(&case.home, &launch.args);
         let input = child.stdin.take().expect("stdin");
         let mut stdout = child.stdout.take().expect("stdout");

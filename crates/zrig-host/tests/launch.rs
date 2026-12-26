@@ -3,6 +3,8 @@
 
 #[path = "support/plain.rs"]
 mod plain;
+#[path = "support/programs.rs"]
+mod programs;
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -34,11 +36,8 @@ fn program(folder: &Path, name: &str, text: &str, next: Option<&str>) {
     let next = next.unwrap_or_default();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let path = folder.join(name);
         let script = format!("#!/bin/sh\necho {text} >> \"$ZRIG_TEST_HEARD\"\n{next}\n");
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+        programs::script(folder.join(name), &script, 0o755);
     }
     #[cfg(windows)]
     {
@@ -239,6 +238,9 @@ fn a_program_in_the_project_is_never_the_provider() {
     let script = format!("#!/usr/bin/env {INNER}\n");
     #[cfg(windows)]
     let script = format!("@ECHO off\r\nSET \"_prog={INNER}\"\r\n\"%_prog%\"\r\n");
+    #[cfg(unix)]
+    programs::script(&whole, &script, 0o755);
+    #[cfg(windows)]
     std::fs::write(&whole, script).unwrap();
     #[cfg(unix)]
     let system = ["/usr/bin", "/bin"];

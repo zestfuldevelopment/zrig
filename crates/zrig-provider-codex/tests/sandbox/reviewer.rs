@@ -52,6 +52,7 @@ fn rig_auth_003_the_adapter_names_the_user_in_every_mode() {
     let on_request = "approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n";
     for (approvals, settings, own) in [
         (ApprovalPosture::AskFirst, Settings::AskFirst, ""),
+        (ApprovalPosture::AskToEdit, Settings::AskFirst, ""),
         (
             ApprovalPosture::ProviderDefault,
             Settings::OnRequest,
@@ -78,7 +79,7 @@ fn rig_auth_003_the_adapter_names_the_user_in_every_mode() {
                 approvals,
                 trusted_workspace: false,
             };
-            let codex = zrig_provider_codex::Codex::default();
+            let codex = examining();
             let mut session = Adapted::open(&case, &codex, &open);
             let events = session.until(|body| matches!(body, Body::SessionReady { .. }));
             let ready = events.iter().find_map(|body| match body {

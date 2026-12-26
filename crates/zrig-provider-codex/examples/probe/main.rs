@@ -152,6 +152,14 @@ fn user_config() -> Option<Vec<u8>> {
     fs::read(home.join("config.toml")).ok()
 }
 
+/// The adapter, also for a version whose sandbox nobody has checked yet.
+fn examining() -> Codex {
+    Codex {
+        examines: true,
+        ..Codex::default()
+    }
+}
+
 /// What the adapter says about each request in a trace.
 fn requests(trace: &[Value], cwd: &Path) -> Vec<(Access, Vec<Choice>, Discriminant<Subject>)> {
     let mut connection: Option<Box<dyn Connection>> = None;
@@ -171,7 +179,7 @@ fn requests(trace: &[Value], cwd: &Path) -> Vec<(Access, Vec<Choice>, Discrimina
                 trusted_workspace: false,
             };
             let run = RunId(open["run"].as_u64().unwrap_or_default());
-            let mut next = Codex::default().connect(run, &open_session);
+            let mut next = examining().connect(run, &open_session);
             next.start(&mut out);
             connection = Some(next);
         } else if let Some(connection) = &mut connection {
@@ -245,7 +253,7 @@ impl Probe {
             approvals,
             trusted_workspace: false,
         };
-        let provider = Codex::default();
+        let provider = examining();
         let spec = provider.launch(&open, None).ok_or("no process to start")?;
         let mut command = Command::new(&spec.program);
         command.args(&spec.args).current_dir(&spec.cwd).env_clear();
@@ -999,6 +1007,8 @@ const KEEP: &[&str] = &[
     "version",
     "willRetry",
     "timeoutMs",
+    "detail",
+    "limit",
 ];
 
 /// Codex answers with all the person's settings. Only what zrig looks at may be kept.
@@ -1009,6 +1019,29 @@ fn settings(message: &Value) -> Value {
         return json!({"id": id, "result": {"config": {"web_search": found}}});
     }
     let all = message["result"]["data"].as_array().into_iter().flatten();
+    if id == "servers-check" {
+        // Their names and tools are the person's own.
+        let kept: Vec<_> = all
+            .map(|server| {
+                let none = server["tools"]
+                    .as_object()
+                    .is_some_and(|tools| tools.is_empty());
+                let tools = if none {
+                    json!({})
+                } else {
+                    json!({"synthetic": {}})
+                };
+                json!({"runtimeStatus": server["runtimeStatus"], "tools": tools})
+            })
+            .collect();
+        let next = &message["result"]["nextCursor"];
+        let next = if next.is_null() {
+            Value::Null
+        } else {
+            json!("synthetic")
+        };
+        return json!({"id": id, "result": {"data": kept, "nextCursor": next}});
+    }
     let kept: Vec<_> = all
         .filter(|feature| {
             recording::FEATURES
@@ -1040,7 +1073,8 @@ impl Reducer {
             {
                 return None;
             }
-            if message["id"] == "settings-check" || message["id"] == "features-check" {
+            let checks = ["settings-check", "features-check", "servers-check"];
+            if checks.iter().any(|check| message["id"] == *check) {
                 line["provider"] = settings(message);
                 return Some(line);
             }

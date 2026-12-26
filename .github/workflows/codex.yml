@@ -155,13 +155,24 @@ jobs:
           done
           exit "$failed"
 
+      # The Keychain test counts only on a Mac of GitHub's, so it must have run here.
+      - name: Show what a command gets from a Mac's Keychain
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored --exact --show-output \
+            reads::rig_auth_003_a_command_reads_no_keychain 2>&1 | tee "$RUNNER_TEMP/keychain.log"
+          grep -Eq '^test result: ok\. 1 passed' "$RUNNER_TEMP/keychain.log"
+          if grep -q 'NOT CHECKED' "$RUNNER_TEMP/keychain.log"; then exit 1; fi
+
       # The zrig command, its host and Codex together.
       - name: Work with Codex through zrig
         run: |
+          # One of the tests makes links, and is not built on Windows.
+          tests=9
+          # Four of them are only for Unix.
+          if [ "$RUNNER_OS" = Windows ]; then tests=5; fi
           cargo test --locked -p zrig-cli --test codex -- --ignored --show-output 2>&1 | tee "$RUNNER_TEMP/zrig.log"
-          # Three of them are only for Unix.
-          if [ "$RUNNER_OS" = Windows ]; then count=3; else count=6; fi
-          grep -Eq "^test result: ok\. $count passed" "$RUNNER_TEMP/zrig.log"
+          grep -Eq "^test result: ok\\. $tests passed" "$RUNNER_TEMP/zrig.log"
 
       # Does not depend on the sandbox, so it runs whatever happened above.
       - name: Check the message format

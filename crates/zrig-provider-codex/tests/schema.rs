@@ -20,6 +20,11 @@ const USED: &[(&str, &str, &[&str])] = &[
     ("ClientRequest", "experimentalFeature/list", &["limit"]),
     (
         "ClientRequest",
+        "mcpServerStatus/list",
+        &["threadId", "detail", "limit"],
+    ),
+    (
+        "ClientRequest",
         "command/exec",
         &["command", "cwd", "sandboxPolicy", "timeoutMs"],
     ),
